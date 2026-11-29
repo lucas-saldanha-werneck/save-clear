@@ -30,6 +30,38 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 HEADER = re.compile(r"[\W_]*" + re.escape(CONFIRM_HEADER) + r"[\W_]*", re.I)
 OPTION = re.compile(r"^\W{0,4}(\d)\.\s+\S")
 SETTLE_S = 1.0    # the dialog can be drawn in more than one step: a change this early is not the user
+BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
+
+
+def without_side_pane(lines):
+    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
+
+    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so the
+    question's header row reads " ☐ save-clear   │? A154 ...". The border is the column where "│"
+    sits on most rows; a table or a box in the chat does not fill most rows."""
+    rows = [ln for ln in lines if ln.strip()]
+    if len(rows) < 4:
+        return lines
+    counts = {}
+    for ln in rows:
+        for c, ch in enumerate(ln):
+            if ch == BORDER and c >= 20:
+                counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return lines
+    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if n < len(rows) * 0.6:
+        return lines
+    out = []
+    for ln in lines:
+        cut = col
+        # a wide character (emoji) earlier on the row moves the border by a column or two
+        for c in range(max(0, col - 3), min(len(ln), col + 4)):
+            if ln[c] == BORDER:
+                cut = c
+                break
+        out.append(ln[:cut].rstrip())
+    return out
 
 
 def num(name, default):
@@ -52,7 +84,7 @@ def dialog(text):
 
     Only that block is returned, so a clock or a spinner elsewhere on the screen never counts as a change;
     the selection mark and a typed answer are inside it, so the user's own keys do."""
-    lines = [ANSI.sub("", ln).rstrip() for ln in (text or "").splitlines()]
+    lines = without_side_pane([ANSI.sub("", ln).rstrip() for ln in (text or "").splitlines()])
     for i in range(len(lines) - 1, -1, -1):
         if not HEADER.fullmatch(lines[i]):
             continue

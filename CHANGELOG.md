@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.20.1 (2026-11-29)
+
+- Fix: the "clear now?" question stayed open forever when a side pane (a mod panel such as assumptions or plan) was drawn beside the chat. The panel's text shares the screen rows, so the header row was not " ☐ save-clear" alone and the helper logged "the question did not show up in 300 s". The helper now cuts each row at the side pane's border before it looks for the question, and a change in the panel no longer counts as the user answering.
+
 ## 0.20.0 (2026-11-28)
 
 Three limits of 0.19.0 changed, as decided by the maintainer.
