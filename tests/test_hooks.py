@@ -3826,6 +3826,37 @@ class ConfirmHelper(Base):
         self.assertEqual((ot, none), ("", ""), "another question, or no dialog: not ours")
         self.assertEqual(ansi, " ☐ save-clear\n❯ 1. Go ahead\n  2. Wait")
 
+    def test_dialog_is_found_beside_a_side_pane(self):
+        # A mod panel drawn to the right of the chat shares the screen rows: the header row reads
+        # " ☐ save-clear   │? A154 ...". Before 0.20.1 the helper never saw the question there and the
+        # dialog stayed open forever (log: "the question did not show up in 300 s").
+        code = LOAD + (
+            "m = load('bin/save-clear-confirm')\n"
+            "print(json.dumps([m.dialog(t) for t in json.loads(sys.stdin.read())]))\n")
+        side = ["? A154 The hook is in the", "folder.  25/11-13:31", "[ Right ] [ Wrong ] Change…", "",
+                "? A155 Limit stays 3.", "  why: you chose it.", "[ Right ] [ Wrong ] Change…", ""]
+        rows = ("✻ Worked for 24m 30s\n\n" + DIALOG).splitlines()
+
+        def beside(panel):
+            return "\n".join(r.ljust(81) + "│" + panel[i % len(panel)] for i, r in enumerate(rows)) + "\n"
+
+        later = side[1:] + side[:1]  # the panel scrolls or gets a new item while the question waits
+        r = subprocess.run([PY, "-c", code, ROOT], input=json.dumps([DIALOG, beside(side), beside(later)]),
+                           capture_output=True, text=True, encoding="utf-8", env=self.env, cwd=self.proj,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        plain, a, b = json.loads(r.stdout)
+        self.assertTrue(plain)
+        self.assertEqual(a, plain.rstrip(), "the side pane is cut off; the question is found")
+        self.assertEqual(a, b, "the side pane changing is not the user answering")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_no_answer_presses_enter_once_beside_a_side_pane(self):
+        self.show("\n".join(r.ljust(81) + "│? A1 note" for r in DIALOG.splitlines()) + "\n")
+        p = self.helper(0.4)
+        self.done(p)
+        self.assertEqual(self.enters(), 1)
+
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_no_answer_presses_enter_once(self):
         self.show(DIALOG)
