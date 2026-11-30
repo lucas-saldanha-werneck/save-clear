@@ -78,6 +78,8 @@ recap.
 /plugin install save-clear@lucas-tools
 ```
 
+Skill only (any agent): `npx skills add lucas-saldanha-werneck/save-clear`
+
 Restart the session so the hooks load. Then say "save and clear" (also "save-clear" or
 "salvalimpa"), or "checkpoint" / "save the session" to save without clearing.
 
