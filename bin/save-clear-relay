@@ -329,9 +329,14 @@ def cmd_wake_claim():
             pass
 
 
+N_OFF = (" NEXT: do not wake the relay; say in the reply that the resume arrives with the user's next "
+         "message.")
+N_NONE = " NEXT: say in the reply that the resume arrives with the user's next message, with this reason."
+
+
 def enqueue(to, message, after_clear=None, delay=0.0, why="", rc_on=False):
     if os.path.exists(OFF):
-        print(f"relay turned off on purpose ({OFF}); nothing queued", file=sys.stderr)
+        print(f"relay turned off on purpose ({OFF}); nothing queued.{N_OFF}", file=sys.stderr)
         return 3
     now = time.time()
     job = {"to": to, "message": message, "due": now + delay, "after_clear": after_clear, "why": why, "created": now}
@@ -347,7 +352,9 @@ def enqueue(to, message, after_clear=None, delay=0.0, why="", rc_on=False):
     if not listening():
         rid = relay_id()
         print("WARNING: the relay is not listening; the request waits in the inbox. Wake it: send_message to "
-              f"{rid or '(relay id)'} with exactly: {wake_text()}", file=sys.stderr)
+              f"{rid or '(relay id)'} with exactly: {wake_text()} (\"no sign of starting within 20s\" is a false "
+              "alarm on a cold start). If send_message fails, say in the reply that the resume arrives with the "
+              "user's next message.", file=sys.stderr)
         return 2
     return 0
 
@@ -386,12 +393,12 @@ def cmd_request():
               "Say so in the reply.", file=sys.stderr)
         return 4
     if not ID_RE.fullmatch(me):
-        print("this is not a desktop app session (no CLAUDE_CODE_HOST_SESSION_ID); the relay cannot help",
+        print("this is not a desktop app session (no CLAUDE_CODE_HOST_SESSION_ID); the relay cannot help." + N_NONE,
               file=sys.stderr)
         return 4
     if archived(rid):
         print(f"the relay {rid} is archived in the app, which ignores archived sessions: nothing queued. "
-              f"Run `{CMD} ensure` (it replaces it), or unarchive it in the app.", file=sys.stderr)
+              f"Run `{CMD} ensure` (it replaces it), or unarchive it in the app.{N_NONE}", file=sys.stderr)
         return 4
     if me == rid:
         print(f"this session IS the relay: follow the \"Context full\" part of `{CMD} rules` instead", file=sys.stderr)
@@ -587,10 +594,12 @@ def v_created_by_plugin():
 
 def cmd_ensure():
     if not is_app_session():
-        print("not a desktop app session: terminal sessions do not use a relay; nothing created", file=sys.stderr)
+        print("not a desktop app session: terminal sessions do not use a relay; nothing created. NEXT: run "
+              f"`{CMD} request`; it says what to tell the user.", file=sys.stderr)
         return 5
     if os.path.exists(OFF) or not relay_auto():
-        print("relay off (setting relay: off, or the OFF file): nothing created", file=sys.stderr)
+        print("relay off (setting relay: off, or the OFF file): nothing created. NEXT: run "
+              f"`{CMD} request`; it says what to tell the user.", file=sys.stderr)
         return 3
     caller = os.environ["CLAUDE_CODE_HOST_SESSION_ID"]
     caller_mode = (app_session(caller) or {}).get("permissionMode") or ""
@@ -612,7 +621,7 @@ def cmd_ensure():
             with open(COOLDOWN, encoding="utf-8") as f:
                 why = f.read().strip()
             print(f"not creating a relay: the last attempt failed less than {int(COOLDOWN_S / 60)} min ago ({why}). "
-                  f"Details in {RLOG}", file=sys.stderr)
+                  f"Details in {RLOG}. NEXT: run `{CMD} request`; it says what to tell the user.", file=sys.stderr)
             return 6
     except OSError:
         pass
@@ -631,7 +640,8 @@ def cmd_ensure():
             with open(COOLDOWN, "w", encoding="utf-8") as f:
                 f.write(why[:300] + "\n")
             rlog(f"could not create the relay: {why}")
-            print(f"could not create the relay: {why}", file=sys.stderr)
+            print(f"could not create the relay: {why}. NEXT: run `{CMD} request`; it says what to tell the user.",
+                  file=sys.stderr)
             return 6
         v = {"local_id": made["local_id"], "created": time.strftime("%Y-%m-%dT%H:%M:%S"), "created_by": caller,
              "model": made["model"], "permission_mode": made["permission_mode"]}

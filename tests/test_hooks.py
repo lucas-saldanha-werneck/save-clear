@@ -1937,6 +1937,27 @@ class UserConfig(Base):
         r = self.run_py("bin/save-clear", ["dir"], CLAUDE_PLUGIN_OPTION_LANGUAGE="German")
         self.assertIn("language: German", r.stdout, "a plugin option beats the config file")
 
+    def test_dir_project_prints_snapshot_facts(self):
+        plain = self.run_py("bin/save-clear", ["dir"]).stdout
+        self.assertNotIn("snapshot_path:", plain, "plain `dir` output is unchanged")
+        os.makedirs(self.snaps, exist_ok=True)
+        old = os.path.join(self.snaps, "SESSION-SUMMARY-20260101-000000-a.md")
+        other = os.path.join(self.snaps, "SESSION-SUMMARY-20260102-000000-b.md")
+        with open(old, "w") as f:
+            f.write("---\nsession_id: x\nproject: my-proj\n---\n# s\n")
+        with open(other, "w") as f:
+            f.write("---\nsession_id: y\nproject: other\n---\n# s\n")
+        r = self.run_py("bin/save-clear", ["dir", "--project", "my-proj"], CLAUDE_CODE_SESSION_ID=SID_A,
+                        CLAUDE_PROJECT_DIR=self.proj)
+        out = r.stdout
+        self.assertEqual(out.splitlines()[0], self.snaps)
+        self.assertRegex(out, r"snapshot_path: .*SESSION-SUMMARY-\d{8}-\d{6}-my-proj\.md")
+        self.assertIn(f"session_id: {SID_A}", out)
+        self.assertIn(f"newest of project my-proj; the snapshot that opened this session wins): {old}", out)
+        self.assertNotIn("git:", out, "the test project is not a git repo")
+        r = self.run_py("bin/save-clear", ["dir", "--project", "new-one"])
+        self.assertIn("): null", r.stdout)
+
     def py(self, code, *args):
         """Run `code` with lib/ and bin/save-clear-idle importable, in this test's environment.
         `args` reach the code as ARGS (a JSON list): the idle script parses sys.argv when imported."""

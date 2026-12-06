@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """save-clear command, called by the skill from Bash.
 
-  save-clear dir                 print (and create) the snapshot folder; also the options in effect
-                                 (publish_link, language, extra steps from your config)
+  save-clear dir [--project <slug>]
+                                 print (and create) the snapshot folder; also the options in effect
+                                 (publish_link, language, extra steps from your config). With --project:
+                                 also the snapshot path, session id, previous snapshot and git state
   save-clear ask                 save-and-clear mode, BEFORE the save: with the confirm_seconds option (tmux
                                  only) tell Claude to ask "clear now?" first and start the helper that answers
                                  "go ahead" after the wait; "wait" = nothing saved, nothing cleared
@@ -38,10 +40,59 @@ from common import (ASKED_DIR, BIN, CONFIRM_HEADER, MAX_REARMS, all_clears, aske
                     write_clear, write_json, resume_msg)
 
 
-def cmd_dir():
+def _front_project(path):
+    """The `project:` value of a snapshot's frontmatter ("" if none)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            head = f.read(2000)
+    except OSError:
+        return ""
+    if not head.startswith("---"):
+        return ""
+    for line in head.split("\n")[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith("project:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def _git_state(cwd):
+    """'<hash> clean' / '<hash> dirty' for the git repo at cwd; '' when it is not a repo."""
+    try:
+        h = subprocess.run(["git", "-C", cwd, "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+                           timeout=10)
+        if h.returncode != 0:
+            return ""
+        s = subprocess.run(["git", "-C", cwd, "status", "--porcelain"], capture_output=True, text=True, timeout=20)
+    except Exception:
+        return ""
+    return f"{h.stdout.strip()} {'clean' if not s.stdout.strip() else 'dirty'}"
+
+
+def snapshot_facts(d, project):
+    """With `dir --project <slug>`: the fixed parts of the snapshot (path, session id, previous snapshot,
+    git state), so the skill does not work them out by hand."""
+    import glob
+    import re
+    slug = re.sub(r"[^a-z0-9-]+", "-", project.lower()).strip("-") or "session"
+    print(f"snapshot_path: {os.path.join(d, 'SESSION-SUMMARY-' + time.strftime('%Y%m%d-%H%M%S') + '-' + slug + '.md')}")
+    print(f"session_id: {os.environ.get('CLAUDE_CODE_SESSION_ID') or '(unknown)'}")
+    prev = sorted((p for p in glob.glob(os.path.join(d, "SESSION-SUMMARY-*.md")) if _front_project(p) == project),
+                  key=os.path.getmtime)
+    print(f"previous_snapshot (newest of project {project}; the snapshot that opened this session wins): "
+          f"{prev[-1] if prev else 'null'}")
+    g = _git_state(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    if g:
+        print(f"git: {g}")
+
+
+def cmd_dir(args=()):
     d = snapshot_dir()
     os.makedirs(d, exist_ok=True)
     print(d)
+    if len(args) >= 2 and args[0] == "--project" and args[1].strip():
+        snapshot_facts(d, args[1].strip())
     print(f"publish_link: {'on' if publish_link() else 'off'}")
     if language():
         print(f"language: {language()}")
@@ -480,7 +531,7 @@ def main(argv):
         return 0
     cmd, args = argv[0], argv[1:]
     if cmd == "dir":
-        return cmd_dir()
+        return cmd_dir(args)
     if cmd == "ask":
         return cmd_ask(args)
     if cmd == "arm-resume":
