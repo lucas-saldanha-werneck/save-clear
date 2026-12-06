@@ -2,6 +2,14 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.21.0 (2026-12-06)
+
+Shorter skill, same behaviour. The SKILL.md went from 21,603 to about 10,200 characters: duplicate sections (the summary list before the steps, Purpose, Prerequisites, Limitations, Examples) are gone, and the fixed parts moved into the scripts.
+
+- `save-clear dir --project <slug>` also prints `snapshot_path`, `session_id`, `previous_snapshot` (newest snapshot of that project) and `git: <hash> clean|dirty`. Plain `save-clear dir` prints the same as before.
+- `save-clear-relay ensure` and `request` now end every refusal with a `NEXT:` line saying what to do or tell the user, so the skill no longer lists each exit code. Exit codes are unchanged.
+- Step numbers are unchanged (the hooks still point to step 8).
+
 ## 0.20.1 (2026-11-29)
 
 - Fix: the "clear now?" question stayed open forever when a side pane (a mod panel such as assumptions or plan) was drawn beside the chat. The panel's text shares the screen rows, so the header row was not " ☐ save-clear" alone and the helper logged "the question did not show up in 300 s". The helper now cuts each row at the side pane's border before it looks for the question, and a change in the panel no longer counts as the user answering.
