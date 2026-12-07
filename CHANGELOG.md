@@ -2,6 +2,12 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.22.0 (2026-12-07)
+
+- New: `evals/`, a suite of 20 cases for `claude plugin eval` (situations from real use, with what must and must not happen), plus `evals/judge-codex.sh` for a second judge from another lab.
+- New: `.github/workflows/evals.yml`, run by hand only (workflow_dispatch), uses the repository secret `CLAUDE_CODE_OAUTH_TOKEN` and uploads the JSON result and HTML report as an artifact.
+- SKILL.md frontmatter `version` now matches the plugin version.
+
 ## 0.21.0 (2026-12-06)
 
 Shorter skill, same behaviour. The SKILL.md went from 21,603 to about 10,200 characters: duplicate sections (the summary list before the steps, Purpose, Prerequisites, Limitations, Examples) are gone, and the fixed parts moved into the scripts.
