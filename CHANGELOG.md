@@ -4,8 +4,7 @@ Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
 ## 0.22.0 (2026-12-07)
 
-- New: `evals/`, a suite of 20 cases for `claude plugin eval` (situations from real use, with what must and must not happen), plus `evals/judge-codex.sh` for a second judge from another lab.
-- New: `.github/workflows/evals.yml`, run by hand only (workflow_dispatch), uses the repository secret `CLAUDE_CODE_OAUTH_TOKEN` and uploads the JSON result and HTML report as an artifact.
+- New: `evals/`, a draft suite of 20 cases for `claude plugin eval` (situations from real use, with what must and must not happen), plus `evals/judge-codex.sh` for a second judge from another lab. Local-only: not run in CI. The eval sandbox currently blocks the snapshot write (see `evals/README.md`), so there is no valid result yet.
 - SKILL.md frontmatter `version` now matches the plugin version.
 
 ## 0.21.0 (2026-12-06)
