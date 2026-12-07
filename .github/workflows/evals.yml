@@ -24,7 +24,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm install -g @anthropic-ai/claude-code
-      - run: sudo apt-get install -y tmux
+      - run: sudo apt-get install -y tmux bubblewrap socat
       - name: Run claude plugin eval
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -34,7 +34,7 @@ jobs:
           mkdir -p out
           args=()
           [ -n "$CASE" ] && args+=(--case "$CASE")
-          claude plugin eval . --trust-plugin --no-publish \
+          claude plugin eval . --trust-plugin --no-publish --ablation none \
             --allow-tools Write Edit "Bash(python3 *)" "Bash(ls *)" "Bash(cat *)" \
             --runs "$RUNS" -j 4 --judge-model sonnet \
             --report out/report.html --json out/result.json "${args[@]}"
