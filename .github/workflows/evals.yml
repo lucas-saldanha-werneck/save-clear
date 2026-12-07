@@ -42,7 +42,7 @@ jobs:
           # Run as root: the sandbox's seccomp helper needs CAP_SYS_ADMIN inside the hosted runner.
           echo "token visible to root child: $(sudo -E env | grep -c ^CLAUDE_CODE_OAUTH_TOKEN=)"
           sudo env "PATH=$PATH" "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN" HOME=/root claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
-            --allow-tools Write Edit "Bash(python3 *)" "Bash(ls *)" "Bash(cat *)" \
+            --allow-tools Write Edit Bash \
             --runs "$RUNS" -j 4 --judge-model sonnet \
             --report "$OUT/report.html" --json "$OUT/result.json" "${args[@]}"
       - name: Collect traces
