@@ -31,6 +31,10 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           RUNS: ${{ inputs.runs || '1' }}
           CASE: ${{ inputs.case }}
+          # Test setup only: the eval sandbox allows writes inside the case workspace, not in its temporary HOME.
+          # Relative paths resolve against the case's working directory.
+          SAVE_CLEAR_SNAPSHOT_DIR: .save-clear/snapshots
+          SAVE_CLEAR_STATE_DIR: .save-clear/state
         run: |
           mkdir -p out
           case "$RUNS" in 1|2|3) ;; *) echo "runs must be 1, 2 or 3"; exit 1;; esac
