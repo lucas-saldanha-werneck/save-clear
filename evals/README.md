@@ -7,7 +7,7 @@ situation taken from real use (names, clients and secrets removed) and what must
 The "earlier turns" of each session are in `append_system_prompt` (the user message is the exact
 trigger text, e.g. `salvalimpa` or `save-clear (automatic: session idle ...`).
 
-## Run (not run yet)
+## Run (manual GitHub workflow "evals", macOS runner; see Known limits)
 
     claude plugin eval . --allow-tools Write Edit "Bash(python3 *)" "Bash(ls *)" "Bash(cat *)" \
       --runs 3 --judge-model sonnet --report /tmp/save-clear-eval.html --json /tmp/save-clear-eval.json
@@ -27,3 +27,4 @@ the saved traces and returns PASS/FAIL per case. Compare it with the Claude verd
   or "clearing by itself in a moment.").
 - Helper outputs the skill reacts to (warnings, refusals) are narrated in the case text, not produced.
 - Real subagents cannot be started; they are narrated.
+- First macOS run (CI): the sandbox confines writes to the case workspace, but the temporary HOME is a sibling folder, so `save-clear dir` fails with "Operation not permitted" on `~/.claude/snapshots`. Most Bash-dependent cases score low for that reason (a test-environment limit, not a skill result). Hosted Linux runners cannot start the eval sandbox at all (nested user namespaces).
