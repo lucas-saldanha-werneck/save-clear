@@ -25,6 +25,8 @@ jobs:
           node-version: '22'
       - run: npm install -g @anthropic-ai/claude-code
       - run: sudo apt-get install -y tmux bubblewrap socat
+      - name: Allow user namespaces (the eval sandbox needs them)
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run claude plugin eval
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
