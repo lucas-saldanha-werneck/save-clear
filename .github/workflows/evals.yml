@@ -20,40 +20,30 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm install -g @anthropic-ai/claude-code
-      - run: sudo apt-get install -y tmux bubblewrap socat
-      - name: Allow user namespaces (the eval sandbox needs them)
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Run claude plugin eval
+      - name: Run claude plugin eval in a privileged container
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           RUNS: ${{ inputs.runs || '1' }}
           CASE: ${{ inputs.case }}
         run: |
-          mkdir -p out /home/runner/.config /home/runner/.cache /home/runner/.local
-          chmod -R a+rwX /home/runner/.config /home/runner/.cache /home/runner/.local
-          chmod a+rx /home/runner
-          # The sandbox cannot bind the runner's home directory, so run from a copy under /opt.
-          sudo mkdir -p /opt/plugin && sudo cp -a . /opt/plugin/save-clear && sudo chmod -R a+rX /opt/plugin
-          OUT="$PWD/out"; cd /opt/plugin/save-clear
-          args=()
-          [ -n "$CASE" ] && args+=(--case "$CASE")
-          # Run as root: the sandbox's seccomp helper needs CAP_SYS_ADMIN inside the hosted runner.
-          echo "token visible to root child: $(sudo -E env | grep -c ^CLAUDE_CODE_OAUTH_TOKEN=)"
-          sudo env "PATH=$PATH" "CLAUDE_CODE_OAUTH_TOKEN=$CLAUDE_CODE_OAUTH_TOKEN" HOME=/root claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
-            --allow-tools Write Edit Bash \
-            --runs "$RUNS" -j 4 --judge-model sonnet \
-            --report "$OUT/report.html" --json "$OUT/result.json" "${args[@]}"
-      - name: Collect traces
-        if: always()
-        run: |
-          mkdir -p out/traces
-          sudo find /tmp -maxdepth 4 -name trace.jsonl -path '*claude-eval-*' 2>/dev/null | while read -r f; do sudo cp "$f" "out/traces/$(echo "$f" | cut -d/ -f3).jsonl" || true; done
-          sudo chown -R "$USER" out || true
-          exit 0
+          mkdir -p out && chmod 777 out
+          # The eval sandbox (bubblewrap + seccomp) needs CAP_SYS_ADMIN, which a hosted runner process lacks.
+          docker run --rm --privileged -e CLAUDE_CODE_OAUTH_TOKEN -e RUNS -e CASE \
+            -v "$PWD":/src:ro -v "$PWD/out":/out node:22-bookworm bash -c '
+            set -e
+            apt-get update -qq && apt-get install -y -qq tmux bubblewrap socat git python3 >/dev/null
+            npm install -g @anthropic-ai/claude-code >/dev/null 2>&1
+            useradd -m ev && cp -a /src /home/ev/save-clear && chown -R ev /home/ev/save-clear
+            su ev -c "
+              cd /home/ev/save-clear
+              args=(); [ -n \"\$CASE\" ] && args+=(--case \"\$CASE\")
+              claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
+                --allow-tools Write Edit Bash --runs \"\$RUNS\" -j 4 --judge-model sonnet \
+                --report /out/report.html --json /out/result.json \"\${args[@]}\"
+            " || rc=$?
+            mkdir -p /out/traces
+            find /tmp -maxdepth 4 -name trace.jsonl -path "*claude-eval-*" | while read -r f; do cp "$f" "/out/traces/$(echo "$f" | cut -d/ -f3).jsonl"; done
+            exit ${rc:-0}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
