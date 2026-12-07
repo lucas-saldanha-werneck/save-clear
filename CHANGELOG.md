@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.25.0 (2026-12-07)
+
+- Fix: the reply of the save ends at the closing line ("You can /clear now." / "clearing by itself in a moment."): no extra paragraphs, no repeating an open question; and it is written in the user's language (or the `language:` line of `save-clear dir`).
+- Evals: three follow-up cases (`message-after-save-add-only-new`, `second-rearm-called-off`, `subagent-result-before-clear`) now get a scaffold that creates the earlier snapshot and the pending clear on disk (the workflow passes `--scaffold`); `arm-resume-warning-not-delivered` judges the real helper output instead of a narrated warning; the `table-numbers-kept` grader also accepts "Plano M".
+
 ## 0.24.0 (2026-12-07)
 
 - Fix: the 0.23.0 fallback also covers the state folder when it comes from the plugin data folder (`CLAUDE_PLUGIN_DATA`) or the saved pointer, not only the default under your home. If that folder cannot be written (for example the lock file of `arm-resume` in a sandboxed run), state goes to `./.save-clear/state` and `save-clear dir` prints a `note:` line. A `SAVE_CLEAR_STATE_DIR` you set is never replaced.
