@@ -1,0 +1,47 @@
+name: evals
+# Manual only (workflow_dispatch): every run is real model usage on the maintainer's Claude subscription.
+on:
+  workflow_dispatch:
+    inputs:
+      case:
+        description: "Case name glob (empty = all 20 cases, 1 run each)"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: evals
+  cancel-in-progress: true
+jobs:
+  evals:
+    # macOS runner: the eval sandbox cannot start on hosted Linux runners (nested user namespaces).
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Run claude plugin eval
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CASE: ${{ inputs.case }}
+        run: |
+          mkdir -p out
+          claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
+            --allow-tools Write Edit Bash --runs 1 -j 4 --judge-model sonnet \
+            --report out/report.html --json out/result.json ${CASE:+--case "$CASE"}
+      - name: Collect traces
+        if: always()
+        run: |
+          mkdir -p out/traces
+          find /tmp /private/tmp -maxdepth 4 -name trace.jsonl -path '*/out/*' 2>/dev/null | while read -r f; do
+            n=$(echo "$f" | awk -F/ '{print $(NF-2)}')
+            cp "$f" "out/traces/$n.jsonl" || true
+          done
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-result
+          path: out/

@@ -7,20 +7,16 @@ situation taken from real use (names, clients and secrets removed) and what must
 The "earlier turns" of each session are in `append_system_prompt` (the user message is the exact
 trigger text, e.g. `salvalimpa` or `save-clear (automatic: session idle ...`).
 
-## Status: local-only suite, not run in CI
+## Run
 
-Run it by hand, only when you want to (it uses model quota):
+Manual only, because it uses model quota: GitHub Actions, workflow "evals" (macOS runner, 1 run per case,
+JSON result and HTML report as an artifact). A workflow can only be dispatched once it is on `main`.
+Locally: `claude plugin eval . --allow-tools Write Edit Bash --runs 1 --judge-model sonnet --json /tmp/r.json`.
 
-    claude plugin eval . --allow-tools Write Edit Bash --runs 1 --judge-model sonnet \
-      --report /tmp/save-clear-eval.html --json /tmp/save-clear-eval.json
-
-**Known blocker (attempts on 2026-12-07 gave no valid result):** the `claude plugin eval` sandbox only
-allows writes inside the case workspace, not in the run's temporary HOME, and it does not pass
-`SAVE_CLEAR_*` environment variables to the case's session. So `save-clear dir` cannot create the
-snapshot folder (`PermissionError: Operation not permitted`) and every case that needs Bash scores low
-for that reason, not because of the skill. Hosted Linux CI runners cannot start the eval sandbox at all
-(nested user namespaces); on macOS runners it starts but hits the write block above. A GitHub workflow
-was tried and removed.
+The eval sandbox only allows writes inside the case workspace and does not pass `SAVE_CLEAR_*` variables
+to the case's session, so the temporary HOME is not writable. Since 0.23.0 save-clear falls back to
+`./.save-clear/` when its default folders are not writable. Attempts before that (2026-12-07) gave no valid
+result. Hosted Linux runners cannot start the eval sandbox at all (nested user namespaces).
 
 Compare two versions of the skill by running the same suite on both and comparing the per-case scores.
 

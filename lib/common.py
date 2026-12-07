@@ -66,6 +66,31 @@ def _own_plugin_data():
     return ""
 
 
+def _usable_dir(path):
+    """True when `path` can be created and written. A folder that already exists and is writable is
+    accepted without a probe, so normal runs pay nothing."""
+    try:
+        if os.path.isdir(path) and os.access(path, os.W_OK):
+            return True
+        os.makedirs(path, exist_ok=True)
+        probe = os.path.join(path, ".save-clear-probe-%d" % os.getpid())
+        with open(probe, "w", encoding="utf-8"):
+            pass
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+# Set when the default folders under HOME cannot be written (a sandboxed run, a read-only HOME):
+# save-clear then uses ./.save-clear/ in the working directory and says so (see `save-clear dir`).
+FALLBACK_NOTES = []
+
+
+def _cwd_fallback(kind):
+    return os.path.abspath(os.path.join(".save-clear", kind))
+
+
 def _resolve_state():
     for value in (os.environ.get("SAVE_CLEAR_STATE_DIR"), _own_plugin_data()):
         if value and value.strip():
@@ -77,6 +102,11 @@ def _resolve_state():
             return value
     except OSError:
         pass
+    if not _usable_dir(DEFAULT_STATE):
+        fallback = _cwd_fallback("state")
+        if _usable_dir(fallback):
+            FALLBACK_NOTES.append("%s is not writable; state goes to %s" % (DEFAULT_STATE, fallback))
+            return fallback
     return DEFAULT_STATE
 
 
@@ -320,7 +350,19 @@ def save_config():
 
 
 def snapshot_dir():
-    return os.path.abspath(os.path.expanduser(setting("snapshot_dir") or os.path.join(HOME, ".claude", "snapshots")))
+    chosen = setting("snapshot_dir")
+    if chosen:
+        return os.path.abspath(os.path.expanduser(chosen))  # your choice: never second-guessed
+    default = os.path.abspath(os.path.join(HOME, ".claude", "snapshots"))
+    if _usable_dir(default):
+        return default
+    fallback = _cwd_fallback("snapshots")
+    if _usable_dir(fallback):
+        note = "%s is not writable; snapshots go to %s" % (default, fallback)
+        if note not in FALLBACK_NOTES:
+            FALLBACK_NOTES.append(note)
+        return fallback
+    return default
 
 
 ON_VALUES = ("1", "on", "true", "yes")
