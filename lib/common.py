@@ -92,22 +92,28 @@ def _cwd_fallback(kind):
 
 
 def _resolve_state():
-    for value in (os.environ.get("SAVE_CLEAR_STATE_DIR"), _own_plugin_data()):
-        if value and value.strip():
-            return os.path.expanduser(value.strip())
-    try:
-        with open(POINTER, encoding="utf-8") as f:
-            value = f.read().strip()
-        if value and os.path.isdir(value):
-            return value
-    except OSError:
-        pass
-    if not _usable_dir(DEFAULT_STATE):
+    explicit = (os.environ.get("SAVE_CLEAR_STATE_DIR") or "").strip()
+    if explicit:
+        return os.path.expanduser(explicit)  # your choice: never second-guessed
+    candidate = ""
+    plugin_data = _own_plugin_data().strip()
+    if plugin_data:
+        candidate = os.path.expanduser(plugin_data)
+    else:
+        try:
+            with open(POINTER, encoding="utf-8") as f:
+                value = f.read().strip()
+            if value and os.path.isdir(value):
+                candidate = value
+        except OSError:
+            pass
+    candidate = candidate or DEFAULT_STATE
+    if not _usable_dir(candidate):
         fallback = _cwd_fallback("state")
         if _usable_dir(fallback):
-            FALLBACK_NOTES.append("%s is not writable; state goes to %s" % (DEFAULT_STATE, fallback))
+            FALLBACK_NOTES.append("%s is not writable; state goes to %s" % (candidate, fallback))
             return fallback
-    return DEFAULT_STATE
+    return candidate
 
 
 STATE = _resolve_state()

@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.24.0 (2026-12-07)
+
+- Fix: the 0.23.0 fallback also covers the state folder when it comes from the plugin data folder (`CLAUDE_PLUGIN_DATA`) or the saved pointer, not only the default under your home. If that folder cannot be written (for example the lock file of `arm-resume` in a sandboxed run), state goes to `./.save-clear/state` and `save-clear dir` prints a `note:` line. A `SAVE_CLEAR_STATE_DIR` you set is never replaced.
+
 ## 0.23.0 (2026-12-07)
 
 - Fix: when the default folders under your home (`~/.claude/snapshots`, `~/.claude/state/save-clear`) cannot be written (a sandboxed run, a read-only home), save-clear now falls back to `./.save-clear/` in the working directory and `save-clear dir` prints a `note:` line saying so. Nothing changes when the default folder works, or when you set `snapshot_dir` / `SAVE_CLEAR_STATE_DIR` yourself.

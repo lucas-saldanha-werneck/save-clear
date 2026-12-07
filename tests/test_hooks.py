@@ -830,6 +830,28 @@ class StateDir(Base):
         self.assertTrue(os.path.isdir(want))
         self.assertTrue(any(l.startswith("note:") and "not writable" in l for l in lines), r.stdout)
 
+    def test_unwritable_plugin_data_folder_falls_back_for_the_state(self):
+        # The plugin system sets CLAUDE_PLUGIN_DATA; in a sandboxed run it can sit where nothing may be written.
+        blocked = os.path.join(self.t, "plugin-data-is-a-file")
+        with open(blocked, "w") as f:
+            f.write("x")
+        env = self.unwritable_home()
+        env.update(CLAUDE_PLUGIN_DATA=os.path.join(blocked, "save-clear"), CLAUDE_PLUGIN_ROOT=ROOT)
+        r = self.run_py("bin/save-clear", ["dir"], **env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(l.startswith("note:") and "state goes to" in l for l in r.stdout.splitlines()), r.stdout)
+        snap = self.snapshot_in(self.proj)
+        r = self.run_py("bin/save-clear", ["arm-resume", snap], CLAUDE_CODE_SESSION_ID=SID_A, CLAUDE_PID=4242,
+                        CLAUDE_PROJECT_DIR=self.proj, **env)
+        self.assertEqual(r.returncode, 0, r.stderr)  # the lock file lives in the fallback folder
+        self.assertTrue(os.path.exists(os.path.join(self.proj, ".save-clear", "state", "pending_resume.json")))
+
+    def snapshot_in(self, folder):
+        p = os.path.join(folder, "SESSION-SUMMARY-20260101-000000-test.md")
+        with open(p, "w") as f:
+            f.write(f"---\nsession_id: {SID_A}\n---\n# Session test\n## Last topic\nx\n")
+        return p
+
     def test_explicit_snapshot_dir_is_never_replaced_by_the_fallback(self):
         env = self.unwritable_home()
         env["SAVE_CLEAR_SNAPSHOT_DIR"] = self.snaps
