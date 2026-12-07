@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.27.0 (2026-12-07)
+
+- Fix: git state and other environment notes go only in the snapshot, never in the reply; unchecked items or an open question take at most one short line before the closing line, in the user's language; the fixed form also applies after a subagent result.
+- Evals: the rubrics accept one short line before the closing line and still fail extra paragraphs.
+
 ## 0.26.0 (2026-12-07)
 
 - Fix: notes (git state, running subagent, warnings, open questions) go before the closing line of the save reply, never after it, and the reply opens with the fixed form; the resume reply is the last topic plus one short paragraph; the verify step reads the snapshot back with Read.
