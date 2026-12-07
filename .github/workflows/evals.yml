@@ -34,10 +34,13 @@ jobs:
           mkdir -p out
           args=()
           [ -n "$CASE" ] && args+=(--case "$CASE")
-          claude plugin eval . --trust-plugin --no-publish --ablation none \
+          claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
             --allow-tools Write Edit "Bash(python3 *)" "Bash(ls *)" "Bash(cat *)" \
             --runs "$RUNS" -j 4 --judge-model sonnet \
             --report out/report.html --json out/result.json "${args[@]}"
+      - name: Collect traces
+        if: always()
+        run: mkdir -p out/traces && for d in /tmp/claude-eval-*; do [ -d "$d" ] && cp -r "$d" out/traces/ || true; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
