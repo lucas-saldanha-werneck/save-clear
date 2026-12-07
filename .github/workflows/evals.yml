@@ -3,7 +3,7 @@ name: evals
 on:
   push: # TEMP-TRIGGER: remove before merge (a dispatch-only workflow cannot run from a branch until it is on main)
     branches: [feat/evals]
-    paths: ['.github/workflows/evals.yml', 'evals/ci-run.sh']
+    paths: ['.github/workflows/evals.yml']
   workflow_dispatch:
     inputs:
       runs:
@@ -16,20 +16,34 @@ permissions:
   contents: read
 jobs:
   evals:
-    runs-on: ubuntu-latest
+    # macOS runner: the eval sandbox uses Seatbelt there. On hosted Linux runners it fails
+    # ("apply-seccomp ... nested userns") and the eval refuses the managed-settings workarounds.
+    runs-on: macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Run claude plugin eval in a privileged container
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install -g @anthropic-ai/claude-code
+      - name: Run claude plugin eval
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           RUNS: ${{ inputs.runs || '1' }}
           CASE: ${{ inputs.case }}
         run: |
-          mkdir -p out && chmod 777 out
-          # The eval sandbox (bubblewrap + seccomp) needs CAP_SYS_ADMIN, which a hosted runner process lacks.
-          docker run --rm --privileged -e CLAUDE_CODE_OAUTH_TOKEN -e RUNS -e CASE \
-            -v "$PWD":/src:ro -v "$PWD/out":/out node:22-bookworm bash /src/evals/ci-run.sh
+          mkdir -p out
+          claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
+            --allow-tools Write Edit Bash --runs "$RUNS" -j 4 --judge-model sonnet \
+            --report out/report.html --json out/result.json ${CASE:+--case "$CASE"}
+      - name: Collect traces
+        if: always()
+        run: |
+          mkdir -p out/traces
+          find "${TMPDIR:-/tmp}" /tmp /private/tmp -maxdepth 4 -name trace.jsonl -path '*claude-eval-*' 2>/dev/null | while read -r f; do
+            cp "$f" "out/traces/$(echo "$f" | sed 's#.*/\(claude-eval-[^/]*\)/.*#\1#').jsonl" || true
+          done
+          exit 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:
