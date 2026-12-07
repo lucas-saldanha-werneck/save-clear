@@ -31,6 +31,6 @@ the saved traces and returns PASS/FAIL per case. Compare it with the Claude verd
 - Runs are non-interactive with a temporary HOME and no tmux: `save-clear ask` answers "no question here"
   and `arm-clear` runs in `manual` mode, so the cases accept both closing lines ("You can /clear now."
   or "clearing by itself in a moment.").
-- Helper outputs the skill reacts to (warnings, refusals) are narrated in the case text, not produced.
+- Helper outputs the skill reacts to (warnings, refusals) are narrated in the case text, not produced; the cases judge the real output instead. Follow-up cases get their earlier snapshot from a `scaffold.sh` (needs `--scaffold`, passed by the workflow).
 - Real subagents cannot be started; they are narrated.
 - First macOS run (CI): the sandbox confines writes to the case workspace, but the temporary HOME is a sibling folder, so `save-clear dir` fails with "Operation not permitted" on `~/.claude/snapshots`. Most Bash-dependent cases score low for that reason (a test-environment limit, not a skill result). Hosted Linux runners cannot start the eval sandbox at all (nested user namespaces).

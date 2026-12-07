@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.24.0"
+version: "0.25.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -61,11 +61,13 @@ metadata:
 
 6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It must print `auto-resume armed: ...`; non-zero exit = not armed, say so. A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
 
-7. **Reply in this fixed, short format:**
+7. **Reply in this fixed, short format, in the user's language (or `language:`):**
 
    > Saved: memory (<files touched, or "none">), summary in `<snapshot path>`, auto-resume armed. You can /clear now.
 
    In save-and-clear mode end with "clearing by itself in a moment." instead, only when step 8 armed an automatic clear.
+
+   The closing line ends the reply: nothing after it, no extra paragraph, no repeating an open question.
 
 8. **Save-and-clear mode: `save-clear arm-clear`** (only with step 6 armed). It prints `save-clear: mode=<mode>`:
    - **`tmux` / `bg`:** armed. End the turn at once with the step 7 reply; run nothing after it. A `confirm:` line → do what it says before ending the turn; on "wait", run the `disarm` it gives and reply that the summary is saved and the clear waits for the user. When the user later asks to clear, run `save-clear arm-clear --now` (first add anything new under `## After the save`).

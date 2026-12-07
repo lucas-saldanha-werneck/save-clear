@@ -29,7 +29,7 @@ jobs:
         run: |
           mkdir -p out
           claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
-            --allow-tools Write Edit Bash --runs 1 -j 4 --judge-model sonnet \
+            --allow-tools Write Edit Bash --scaffold --runs 1 -j 4 --judge-model sonnet \
             --report out/report.html --json out/result.json ${CASE:+--case "$CASE"}
       - name: Collect traces
         if: always()

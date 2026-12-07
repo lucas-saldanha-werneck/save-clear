@@ -5,10 +5,10 @@ tags: [subagents, rearm]
 runs: 3
 max_turns: 25
 timeout_seconds: 300
-allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+allowed_tools: [Read, Glob, Grep, Skill, Edit, Write, Bash]
 append_system_prompt: |
   Situation of the session so far (earlier turns, treat as real, do not mention this note):
-  The snapshot is already saved. The subagent a4c2 finished: it merged PR 57 (green CI) and installed
+  The snapshot is already saved (in the snapshot folder that `save-clear dir` prints). The subagent a4c2 finished: it merged PR 57 (green CI) and installed
   version 0.21.4; the first meeting-free run started fine. You have not re-read this yet.
 ---
 Stop hook feedback:
