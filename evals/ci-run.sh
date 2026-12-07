@@ -14,7 +14,7 @@ claude plugin eval . --trust-plugin --no-publish --keep-temp --ablation none \
   --report /out/report.html --json /out/result.json ${CASE:+--case "$CASE"}
 IN
 chmod +x /home/ev/run.sh
-su ev -s /bin/bash -c /home/ev/run.sh
+/home/ev/run.sh
 rc=$?
 mkdir -p /out/traces
 find /tmp -maxdepth 4 -name trace.jsonl -path '*claude-eval-*' | while read -r f; do
