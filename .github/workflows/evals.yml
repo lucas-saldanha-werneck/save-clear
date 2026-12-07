@@ -3,7 +3,7 @@ name: evals
 on:
   push: # TEMP-TRIGGER: remove before merge (a dispatch-only workflow cannot run from a branch until it is on main)
     branches: [feat/evals]
-    paths: ['.github/workflows/evals.yml']
+    paths: ['.github/workflows/evals.yml', 'evals/ci-run.sh']
   workflow_dispatch:
     inputs:
       runs:
