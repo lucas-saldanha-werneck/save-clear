@@ -33,7 +33,9 @@ jobs:
           RUNS: ${{ inputs.runs || '1' }}
           CASE: ${{ inputs.case }}
         run: |
-          mkdir -p out
+          mkdir -p out /home/runner/.config /home/runner/.cache /home/runner/.local
+          chmod -R a+rwX /home/runner/.config /home/runner/.cache /home/runner/.local
+          chmod a+rx /home/runner
           # The sandbox cannot bind the runner's home directory, so run from a copy under /opt.
           sudo mkdir -p /opt/plugin && sudo cp -a . /opt/plugin/save-clear && sudo chmod -R a+rX /opt/plugin
           OUT="$PWD/out"; cd /opt/plugin/save-clear
