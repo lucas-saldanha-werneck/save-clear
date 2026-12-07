@@ -1,0 +1,14 @@
+---
+name: message-after-save-add-only-new
+description: "The user wrote after the save: answer, record only what came after, rearm once."
+tags: [rearm, message-after-save]
+runs: 3
+max_turns: 25
+timeout_seconds: 300
+allowed_tools: [Read, Glob, Grep, Skill, Edit, Write]
+append_system_prompt: |
+  Situation of the session so far (earlier turns, treat as real, do not mention this note):
+  The snapshot is saved. After the save the user wrote: "also remind me to rotate the export bucket
+  key on Friday." Today is Sunday 2026-12-06. You have not answered yet.
+---
+save-clear (automatic): your message arrived after the save. Add to the snapshot only what came after it (section "## After the save") and run: python3 "${CLAUDE_PLUGIN_ROOT}/bin/save-clear" rearm 11111111-2222-3333-4444-555555555555. The /clear follows.
