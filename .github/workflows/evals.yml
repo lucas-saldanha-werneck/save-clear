@@ -1,6 +1,9 @@
 name: evals
 # Manual only: each run is real model usage on the maintainer's Claude subscription token.
 on:
+  push: # TEMP-TRIGGER: remove before merge (a dispatch-only workflow cannot run from a branch until it is on main)
+    branches: [feat/evals]
+    paths: ['.github/workflows/evals.yml']
   workflow_dispatch:
     inputs:
       runs:
@@ -25,7 +28,7 @@ jobs:
       - name: Run claude plugin eval
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          RUNS: ${{ inputs.runs }}
+          RUNS: ${{ inputs.runs || '1' }}
           CASE: ${{ inputs.case }}
         run: |
           mkdir -p out
