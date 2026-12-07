@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.25.0"
+version: "0.26.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -57,7 +57,7 @@ metadata:
 
 4. **Git:** put the `git:` line under "Verified state". Do not commit or push unless asked.
 
-5. **Verify before claiming:** re-read the memory files and the snapshot on disk.
+5. **Verify before claiming:** re-read the memory files and the snapshot on disk with the Read tool (the Write tool's "no need to read back" does not apply).
 
 6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It must print `auto-resume armed: ...`; non-zero exit = not armed, say so. A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
 
@@ -67,7 +67,7 @@ metadata:
 
    In save-and-clear mode end with "clearing by itself in a moment." instead, only when step 8 armed an automatic clear.
 
-   The closing line ends the reply: nothing after it, no extra paragraph, no repeating an open question.
+   The closing line is the LAST line of the reply, and the reply starts with the form, no opening paragraph. Any note (git state, running subagent, warning, open question) goes in the snapshot, or in one short line BEFORE the closing line; never after it.
 
 8. **Save-and-clear mode: `save-clear arm-clear`** (only with step 6 armed). It prints `save-clear: mode=<mode>`:
    - **`tmux` / `bg`:** armed. End the turn at once with the step 7 reply; run nothing after it. A `confirm:` line → do what it says before ending the turn; on "wait", run the `disarm` it gives and reply that the summary is saved and the clear waits for the user. When the user later asks to clear, run `save-clear arm-clear --now` (first add anything new under `## After the save`).
@@ -77,6 +77,10 @@ metadata:
      1. A `subagents running:` line → do what it says: end the turn with the step 7 reply saying the clear waits for them (the app's clear would kill them); add each result under `## After the save`; the Stop hook asks for the rest when none is left.
      2. `python3 "${CLAUDE_PLUGIN_ROOT}/bin/save-clear-relay" ensure`, then `... save-clear-relay request`. Do every `DO <n>:` line in order (a failed one is only noted) and every `NEXT:` / `RC-…` / wake instruction they print. Never create a relay another way. Exit 1 "this session IS the relay" → follow only the "Context full" part of `save-clear-relay rules`.
      3. Write the step 7 reply (after `RC-OFF-SELF` add: "Remote Control drops for a moment and comes back with the summary."). Last actions: after `RC-OFF-SELF`, `set_remote_control` self `enabled: false`; then `clear_session` with `session_id: "self"`. If it refuses: turn Remote Control back on if you turned it off; a refusal starting with `save-clear:` → do what it says; any other → change the reply to "You can /clear now." After `RC-KEEP` / `RC-LOCKED` skip `clear_session` and reply "You can /clear now."
+
+## Resume ("save-clear: resuming")
+
+Reply with the snapshot's last topic and its open question, then ONE short paragraph: cause, next steps, dated items. No git or other checks, no more paragraphs.
 
 ## Rules while the clear is pending
 

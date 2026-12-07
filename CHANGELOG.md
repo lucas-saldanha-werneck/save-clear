@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.26.0 (2026-12-07)
+
+- Fix: notes (git state, running subagent, warnings, open questions) go before the closing line of the save reply, never after it, and the reply opens with the fixed form; the resume reply is the last topic plus one short paragraph; the verify step reads the snapshot back with Read.
+- Evals: `message-after-save-add-only-new` and `subagent-result-before-clear` load the skill first, and the prompt's `rearm` runs with the scaffolded session id (the eval session has its own).
+
 ## 0.25.0 (2026-12-07)
 
 - Fix: the reply of the save ends at the closing line ("You can /clear now." / "clearing by itself in a moment."): no extra paragraphs, no repeating an open question; and it is written in the user's language (or the `language:` line of `save-clear dir`).
