@@ -46,7 +46,8 @@ jobs:
         if: always()
         run: |
           mkdir -p out/traces
-          find /tmp -maxdepth 4 -name trace.jsonl -path '*claude-eval-*' 2>/dev/null | while read -r f; do cp "$f" "out/traces/$(echo "$f" | cut -d/ -f3).jsonl" || true; done
+          sudo find /tmp -maxdepth 4 -name trace.jsonl -path '*claude-eval-*' 2>/dev/null | while read -r f; do sudo cp "$f" "out/traces/$(echo "$f" | cut -d/ -f3).jsonl" || true; done
+          sudo chown -R "$USER" out || true
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
