@@ -812,6 +812,42 @@ class StateDir(Base):
         with open(self.env["SAVE_CLEAR_POINTER"], encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), data)
 
+    def unwritable_home(self):
+        """A HOME that is a plain file: nothing can be created under it (works as root and on Windows)."""
+        home = os.path.join(self.t, "home-is-a-file")
+        with open(home, "w") as f:
+            f.write("x")
+        for k in ("SAVE_CLEAR_STATE_DIR", "SAVE_CLEAR_SNAPSHOT_DIR", "SAVE_CLEAR_POINTER"):
+            self.env.pop(k)
+        return dict(HOME=home, USERPROFILE=home)
+
+    def test_unwritable_home_falls_back_to_the_working_directory_and_says_so(self):
+        r = self.run_py("bin/save-clear", ["dir"], **self.unwritable_home())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        want = os.path.join(self.proj, ".save-clear", "snapshots")
+        self.assertEqual(os.path.realpath(lines[0]), os.path.realpath(want))
+        self.assertTrue(os.path.isdir(want))
+        self.assertTrue(any(l.startswith("note:") and "not writable" in l for l in lines), r.stdout)
+
+    def test_explicit_snapshot_dir_is_never_replaced_by_the_fallback(self):
+        env = self.unwritable_home()
+        env["SAVE_CLEAR_SNAPSHOT_DIR"] = self.snaps
+        r = self.run_py("bin/save-clear", ["dir"], **env)
+        self.assertEqual(os.path.realpath(r.stdout.splitlines()[0]), os.path.realpath(self.snaps))
+        self.assertFalse(any(l.startswith("note:") and "snapshots go to" in l for l in r.stdout.splitlines()))
+
+    def test_writable_home_keeps_the_default_and_prints_no_note(self):
+        home = os.path.join(self.t, "home")
+        os.makedirs(home)
+        for k in ("SAVE_CLEAR_STATE_DIR", "SAVE_CLEAR_SNAPSHOT_DIR", "SAVE_CLEAR_POINTER"):
+            self.env.pop(k)
+        r = self.run_py("bin/save-clear", ["dir"], HOME=home, USERPROFILE=home)
+        self.assertEqual(os.path.realpath(r.stdout.splitlines()[0]),
+                         os.path.realpath(os.path.join(home, ".claude", "snapshots")))
+        self.assertFalse(any(l.startswith("note:") for l in r.stdout.splitlines()))
+        self.assertFalse(os.path.exists(os.path.join(self.proj, ".save-clear")))
+
 
 APP = "local_11111111-1111-1111-1111-111111111111"
 RELAY_ID = "local_22222222-2222-2222-2222-222222222222"

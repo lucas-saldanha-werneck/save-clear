@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.23.0 (2026-12-07)
+
+- Fix: when the default folders under your home (`~/.claude/snapshots`, `~/.claude/state/save-clear`) cannot be written (a sandboxed run, a read-only home), save-clear now falls back to `./.save-clear/` in the working directory and `save-clear dir` prints a `note:` line saying so. Nothing changes when the default folder works, or when you set `snapshot_dir` / `SAVE_CLEAR_STATE_DIR` yourself.
+- New: `.github/workflows/evals.yml`, a manual-only (`workflow_dispatch`) run of the `evals/` suite on a macOS runner with one run per case; it needs the repository secret `CLAUDE_CODE_OAUTH_TOKEN`.
+
 ## 0.22.0 (2026-12-07)
 
 - New: `evals/`, a draft suite of 20 cases for `claude plugin eval` (situations from real use, with what must and must not happen), plus `evals/judge-codex.sh` for a second judge from another lab. Local-only: not run in CI. The eval sandbox currently blocks the snapshot write (see `evals/README.md`), so there is no valid result yet.

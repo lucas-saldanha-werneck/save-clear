@@ -35,7 +35,7 @@ import resume  # noqa: E402
 from common import (ASKED_DIR, BIN, CONFIRM_HEADER, MAX_REARMS, all_clears, asked_path, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
                     describe_subagents, desktop_app_session, extra_steps,
                     hold_resume_requests, kill_background_tasks, language, process_start_ms, log, mark_app_wait, now_ms, pending_subagents, publish_link, read_json,
-                    resume_turn_marker, run_hook_command, seed_user_config, setting, snapshot_dir,
+                    resume_turn_marker, FALLBACK_NOTES, run_hook_command, seed_user_config, setting, snapshot_dir,
                     stop_tasks_instruction, t3_cli, t3_session, t3_start_command, tmux_bin, transcript_of,
                     write_clear, write_json, resume_msg)
 
@@ -91,6 +91,8 @@ def cmd_dir(args=()):
     d = snapshot_dir()
     os.makedirs(d, exist_ok=True)
     print(d)
+    for note in FALLBACK_NOTES:
+        print(f"note: {note}")
     if len(args) >= 2 and args[0] == "--project" and args[1].strip():
         snapshot_facts(d, args[1].strip())
     print(f"publish_link: {'on' if publish_link() else 'off'}")
