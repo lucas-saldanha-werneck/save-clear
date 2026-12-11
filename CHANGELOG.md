@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.0 (2026-12-11)
+
+- Snapshot keeps standing rules: new `## Standing rules of this session` section (each rule one line with its scope, earlier rules carried over) so privacy, never-close and style rules survive the clear.
+- Snapshot front matter carries `transcript:` (the .jsonl of the cleared session); `save-clear dir --project` prints it.
+
 ## 0.27.0 (2026-12-07)
 
 - Fix: git state and other environment notes go only in the snapshot, never in the reply; unchecked items or an open question take at most one short line before the closing line, in the user's language; the fixed form also applies after a subagent result.

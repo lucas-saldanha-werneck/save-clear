@@ -54,11 +54,14 @@ ORDER: your first turn after the /clear ends with the summary as a plain TEXT me
 ---
 session_id: 3f2a9c1e-5b7d-4e2a-9f10-2c4b6d8e0a11
 previous_snapshot: SESSION-SUMMARY-20261107-183000-billing.md
+transcript: /home/me/.claude/projects/billing/3f2a9c1e-5b7d-4e2a-9f10-2c4b6d8e0a11.jsonl
 project: billing
 ---
 # Session 2026-11-08 - billing export
 ## Last topic
 CSV export works; the open question is whether totals include tax.
+## Standing rules of this session
+- Do not send anything to the client (this task only)
 ## What was done
 ...
 

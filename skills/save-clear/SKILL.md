@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.27.0"
+version: "0.28.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -28,17 +28,19 @@ metadata:
 
 2. **Persistent memory**, only if `~/.claude/projects/<project>/memory/` exists: update a file on the same topic before creating one; a new fact = new file with frontmatter (name, description, type) + one line in `MEMORY.md`. Memory keeps the durable; the episodic goes in the snapshot. Do not edit `CLAUDE.md` unless asked.
 
-3. **Write the snapshot.** Run `save-clear dir --project <short-slug>`. It prints the folder, `publish_link`, optional `language: <L>` (write the snapshot and replies in <L>; without it, in the user's language), `snapshot_path`, `session_id`, `previous_snapshot` (if this session opened from a snapshot, that one wins), and `git: <hash> clean|dirty` when the folder is a repo (step 4). Follow any `extra steps` at the point they name (none named = before step 6). Write the file at `snapshot_path`:
+3. **Write the snapshot.** Run `save-clear dir --project <short-slug>`. It prints the folder, `publish_link`, optional `language: <L>` (write the snapshot and replies in <L>; without it, in the user's language), `snapshot_path`, `session_id`, `previous_snapshot` (if this session opened from a snapshot, that one wins), `transcript` (the .jsonl of this session), and `git: <hash> clean|dirty` when the folder is a repo (step 4). Follow any `extra steps` at the point they name (none named = before step 6). Write the file at `snapshot_path`:
 
    ```markdown
    ---
    session_id: <session_id>
    previous_snapshot: <previous_snapshot>
+   transcript: <transcript>
    project: <short-slug>
    summary_url: <only if 3b published one>
    ---
    # Session <date> - <topic>
    ## Last topic (REQUIRED, always first: what we were doing in the last minutes, where it stopped, and the open question or test with the user. If the last reply carried a result - search, number, table, link - paste the essentials here: the /clear wipes the screen before the user reads it)
+   ## Standing rules of this session (every rule or restriction the user gave that still applies: "do not send", "do not close sessions", privacy, language or style. One line each, with its scope: "this task only" or "always". Carry over the rules of the earlier snapshot that still hold. "none" if there are none)
    ## What was done
    ## Findings (what is not obvious: confirmed cause, measured number, what worked)
    ## What failed (approaches that did NOT work, and why; "nothing relevant" if none)
@@ -50,6 +52,8 @@ metadata:
    ## Running subagents (ONLY when some still run. Each: agent id; description; goal, repo/worktree/branch, what it delivers, whether it merges or installs by itself; brief path; what to do with its result)
    ## Stopped background tasks (ONLY when kill_background_tasks is on: one line per task - id, what it did, restart needed? - or "none")
    ```
+
+   Keep it short: standing rules are one line each, no prose. `transcript` is the full log of the session being cleared; under "Useful paths" add one line saying to grep it when something is missing from this summary.
 
    `## Running subagents` and `## Stopped background tasks` stay in English, exactly, in any language: the resume looks for them. With `kill_background_tasks: on` in save-and-clear mode: stop only background tasks THIS session started (TaskStop), never a subagent, and list them.
 

@@ -177,6 +177,21 @@ class Resume(Base):
         self.assertEqual(r.stdout.splitlines()[0], custom)
         self.assertTrue(os.path.isdir(custom))
 
+    def test_dir_project_prints_transcript_path(self):
+        sid = "aaaaaaaa-1111-2222-3333-444444444444"
+        cfg = os.path.join(self.t, "cfgdir")
+        os.makedirs(os.path.join(cfg, "projects", "p"))
+        tp = os.path.join(cfg, "projects", "p", sid + ".jsonl")
+        with open(tp, "w") as f:
+            f.write("{}\n")
+        r = self.run_py("bin/save-clear", ["dir", "--project", "x"], CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CONFIG_DIR=cfg)
+        self.assertIn("transcript: " + tp, r.stdout)
+
+    def test_skill_template_has_standing_rules_and_transcript(self):
+        s = open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md")).read()
+        self.assertIn("## Standing rules of this session", s)
+        self.assertIn("transcript: <transcript>", s)
+
 
 RACE = r"""
 import os, sys, time
