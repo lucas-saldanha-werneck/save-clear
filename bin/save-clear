@@ -82,6 +82,7 @@ def snapshot_facts(d, project):
                   key=os.path.getmtime)
     print(f"previous_snapshot (newest of project {project}; the snapshot that opened this session wins): "
           f"{prev[-1] if prev else 'null'}")
+    print(f"transcript: {transcript_of(os.environ.get('CLAUDE_CODE_SESSION_ID')) or '(not found)'}")
     g = _git_state(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if g:
         print(f"git: {g}")
