@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.1 (2026-12-14)
+
+- Fix: a message that only asks for the save-clear ("save-clear", "salvalimpa", "save and clear", "checkpoint") no longer counts as "a message after the save". With `arm-clear --now` the user's own request fell inside the 15 s margin, blocked the Stop hook, counted again after the re-arm and the automatic clear was called off.
+- The helper's "waiting: draft" log line now shows the text it saw in the prompt, so a 20-minute draft wait can be explained.
+
 ## 0.28.0 (2026-12-11)
 
 - Snapshot keeps standing rules: new `## Standing rules of this session` section (each rule one line with its scope, earlier rules carried over) so privacy, never-close and style rules survive the clear.
