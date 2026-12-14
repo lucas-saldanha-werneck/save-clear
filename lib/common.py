@@ -218,6 +218,17 @@ NOT_HUMAN = re.compile(r"^(" + SYSTEM_TAG + r"|Stop hook feedback|Base directory
                        r"save-clear \(automatic|\[Request interrupted|Caveat:|"
                        r"This session is being continued from a previous conversation)")
 MARGIN_MS = 15000  # a message delivered just before the flag may not be in the snapshot
+# A message that only asks for the save-clear (the skill's own trigger words). It adds nothing to the
+# snapshot, so it is not "a message after the save". Seen live (14/12, `arm-clear --now`): the user's
+# "Save-clear" fell inside MARGIN_MS, blocked the Stop hook, and after the rearm it counted again and the
+# clear was called off.
+CLEAR_REQUEST = re.compile(r"^\W*(/?save[\s_-]*(and[\s_-]*)?clear|salva[\s_-]*(e[\s_-]*)?limpa|checkpoint)\W*$", re.I)
+
+
+def not_clear_requests(msgs):
+    return [m for m in msgs if not CLEAR_REQUEST.match(m or "")]
+
+
 # The automatic /clear is re-armed at most this many times in all (the helper found the session busy, a
 # message or a subagent result came after the save...). After that it gives up and the user clears by word.
 MAX_REARMS = 1

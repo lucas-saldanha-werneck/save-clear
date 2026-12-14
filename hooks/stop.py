@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import resume  # noqa: E402
 from common import (APP_WAIT_DIR, APP_WAIT_MAX_AGE_MS, BIN, CLEAR_DIR, MARGIN_MS, MAX_REARMS, app_wait_path,  # noqa: E402
                     clear_key, clear_path, drop_app_wait, kill_background_tasks, log, long_reply_chars, notify, now_ms,
-                    pending_subagents, process_start_ms, queued_user_messages, read_app_wait, read_hook_input,
+                    not_clear_requests, pending_subagents, process_start_ms, queued_user_messages, read_app_wait, read_hook_input,
                     read_json, reply_chars, stop_tasks_instruction, subagent_reports_since, user_messages_since,
                     write_json)
 
@@ -173,6 +173,7 @@ def main():
     rearms = int(flag.get("rearms") or 0)
     fresh = user_messages_since(tp, int(flag.get("ts") or 0) - MARGIN_MS)
     fresh += [m for m in queued_user_messages(tp) if m not in fresh]  # waiting since before the save, too
+    fresh = not_clear_requests(fresh)  # "save-clear" again only asks for this clear
     reports = subagent_reports_since(tp, int(flag.get("ts") or 0) - MARGIN_MS)
     if int(flag.get("agent_rounds") or 0) >= MAX_AGENT_ROUNDS:
         reports = []

@@ -309,6 +309,17 @@ class Stop(Base):
         self.assertIn('"decision": "block"', r.stdout, r.stdout)
         self.assertIn("Wait: do not clear", r.stdout)
 
+    def test_save_clear_request_is_not_a_message_after_the_save(self):
+        # `arm-clear --now` right after the user's "Save-clear": the request falls inside MARGIN_MS and,
+        # counted as new, blocked the stop and then called the clear off (seen live 14/12).
+        self.write_flag(mode="manual-test", rearms=1)
+        tp = self.transcript(
+            {"type": "user", "timestamp": iso(-5), "message": {"role": "user", "content": "Save-clear"}},
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": iso(-5), "content": "salvalimpa"})
+        r = self.run_py("hooks/stop.py", stdin={"session_id": SID_A, "transcript_path": tp})
+        self.assertNotIn('"decision": "block"', r.stdout, r.stdout)
+        self.assertNotIn("called off", r.stdout)
+
     def test_cancelled_queued_message_and_notifications_do_not_block(self):
         self.write_flag(mode="manual-test")
         tp = self.transcript(

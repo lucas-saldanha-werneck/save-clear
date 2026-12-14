@@ -36,7 +36,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why,  # noqa: E402
-                    log as _log, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
+                    log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
                     run_hook_command, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
                     write_clear)
 
@@ -180,7 +180,8 @@ def new_messages():
     except Exception:
         return []
     msgs = user_messages_since(transcript, since)
-    return msgs + [m for m in queued_user_messages(transcript) if m not in msgs]  # waiting in the queue
+    msgs += [m for m in queued_user_messages(transcript) if m not in msgs]  # waiting in the queue
+    return not_clear_requests(msgs)  # "save-clear" again only asks for this clear
 
 
 def new_reports():
@@ -529,7 +530,10 @@ def run_tmux():
         else:
             busy_since = None
         if why != last:
-            log(f"waiting: {why}")
+            # the text seen in the prompt, so a long "draft" wait can be told apart (the user's words, a
+            # suggestion Claude Code drew there, a side panel on the prompt row...); seen live 14/12
+            seen = f" ({(prompt_text(screen()) or '')[:80]!r})" if why.startswith("draft") else ""
+            log(f"waiting: {why}{seen}")
             last = why
         if time.time() - t0 > MAX_WAIT:
             rearm(f"waited {MAX_WAIT}s and it stayed {why}")
