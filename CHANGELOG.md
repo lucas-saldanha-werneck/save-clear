@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.4 (2026-12-15)
+
+- Fix: the automatic /clear no longer waits forever when the prompt holds only the terminal's own answer to "who are you?" (text like `?64;1;2;4;6;17;18;21;22;52c>64;2500;0c`, which lands there when a terminal answers late, for example after tmux or iTerm re-attached on a busy Mac). That text is not a draft: save-clear (and the idle trigger) now erase it, only when the whole prompt matches the strict DA/cursor-report shape, and carry on. Any other text is still treated as the user's draft and never touched.
+
 ## 0.28.3 (2026-12-15)
 
 - Fix: the "save and clear now? It goes ahead by itself in 10 s" question stayed open until the user answered. Claude Code 2.1.346 draws the question's header as "Ask · save-clear" (not " ☐ save-clear"), the helper only knew the second form and logged "the question did not show up in 300 s" (59 times). It now accepts both.

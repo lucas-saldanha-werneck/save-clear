@@ -60,7 +60,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
 from common import (HOME, RESUME_MSG, STATE, _ts_ms, resume_msg, is_resume_text, ancestors, claude_bin,  # noqa: E402
-                    clear_key, clear_path, draft_why, log as _log, notify, now_ms, prompt_block, ps_parents, setting,
+                    clear_key, clear_path, draft_why, is_terminal_reply, log as _log, notify, now_ms, prompt_block, ps_parents, setting,
                     short, squash, tail_lines, tmux_bin, user_messages_since)
 
 DEFAULT_IDLE_MIN = 50
@@ -392,6 +392,10 @@ def type_into(pane, sid, pid, msg, ags):
     p = prompt_block(s)
     if p is None:
         return False, "no prompt on screen"
+    if p and is_terminal_reply(p):
+        # the terminal's own answer (DA/DSR) typed into the box, not a draft: erase exactly it, try later
+        sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(squash(p))])
+        return False, "the prompt held a terminal reply (erased); trying again next round"
     if p:
         return False, "the prompt has a " + draft_why(s)
     sh([TMUX, "send-keys", "-t", pane, "-l", msg])

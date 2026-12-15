@@ -35,7 +35,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why,  # noqa: E402
+from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why, is_terminal_reply,  # noqa: E402
                     log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
                     run_hook_command, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
                     write_clear)
@@ -451,6 +451,13 @@ def free():
     p = prompt_text(s)
     if p is None:
         return False, "no-prompt"
+    if p and is_terminal_reply(p):
+        # not a draft: the terminal's own answer (DA/DSR) typed into the box. It would end up in
+        # front of "/clear", so erase exactly it (the whole prompt matched the strict pattern).
+        if not DRY:
+            keys(*["BSpace"] * len(squash(p)))
+        log(f"the prompt held only a terminal reply ({p[:40]!r}); erased it")
+        return False, "terminal-reply"
     if p:
         return False, draft_why(s)
     return True, ""

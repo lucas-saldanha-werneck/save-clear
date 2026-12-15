@@ -1419,6 +1419,20 @@ def prompt_block(text):
     return " ".join(p.strip().strip("\u2502").strip() for p in parts).strip()
 
 
+# What a terminal sends back when asked who it is: DA1 "?64;1;2;...c", DA2 ">64;2500;0c", cursor
+# report "12;40R". If the ESC of one arrives late or split, Claude Code's input box shows the rest as
+# typed text and the prompt looks like a draft forever. Strict on purpose: only these shapes, the whole
+# prompt, nothing else (the user's own words never match).
+_REPLY = r"(?:\x1b?\[)?(?:[?>=]\d+(?:;\d+)*c|\d+;\d+R)"
+TERMINAL_REPLY = re.compile(r"(?:" + _REPLY + r")+")
+
+
+def is_terminal_reply(t):
+    """True when `t` (a prompt's text) is only terminal reply sequences, nothing else."""
+    t = squash(t)
+    return bool(t) and TERMINAL_REPLY.fullmatch(t) is not None
+
+
 def squash(t):
     return "".join((t or "").split())
 
