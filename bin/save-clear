@@ -32,7 +32,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
-from common import (ASKED_DIR, BIN, CONFIRM_HEADER, MAX_REARMS, all_clears, asked_path, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
+from common import (ASKED_DIR, BIN, CONFIRM_HEADER, MAX_REARMS, all_clears, asked_path, drop_asked, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
                     describe_subagents, desktop_app_session, extra_steps,
                     hold_resume_requests, kill_background_tasks, language, process_start_ms, log, mark_app_wait, now_ms, pending_subagents, publish_link, read_json,
                     resume_turn_marker, FALLBACK_NOTES, run_hook_command, seed_user_config, setting, snapshot_dir,
@@ -236,6 +236,7 @@ def cmd_ask(args):
         if rc != 0:
             why = out or f"pane {pane} could not be checked"
     if why:
+        drop_asked(sid)
         print(f"save-clear: no question here ({why}). Go on with the save.")
         return 0
     try:
@@ -244,6 +245,7 @@ def cmd_ask(args):
                          start_new_session=True)
     except OSError as e:  # nobody would answer the question for the user: do not ask it
         log("ask", f"could not start the confirm helper ({e!r}); saving without the question")
+        drop_asked(sid)
         print("save-clear: no question here (the helper did not start). Go on with the save.")
         return 0
     os.makedirs(ASKED_DIR, exist_ok=True)

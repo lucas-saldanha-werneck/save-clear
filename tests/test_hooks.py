@@ -4197,7 +4197,7 @@ class NotWhileReading(Base):
 
     # ----- 3) "clear now?" before the save -----
 
-    def ask(self, **env):
+    def ask(self, aged_ms=0, **env):
         """`save-clear ask` in a tmux pane whose check passes; the helper start is only recorded."""
         code = LOAD + (
             "m = load('bin/save-clear')\n"
@@ -4215,6 +4215,13 @@ class NotWhileReading(Base):
         e.update({k: str(v) for k, v in env.items()})
         out = {}
         for cmd in (["ask"], ["arm-clear"]):
+            if cmd == ["arm-clear"] and aged_ms:  # the user answered the question hours after it was asked
+                mark = os.path.join(self.state, "asked", SID_A + ".json")
+                with open(mark, encoding="utf-8") as f:
+                    m = json.load(f)
+                m["ts"] -= aged_ms
+                with open(mark, "w", encoding="utf-8") as f:
+                    json.dump(m, f)
             r = subprocess.run([PY, "-c", code, ROOT, json.dumps(cmd)], capture_output=True, text=True,
                                encoding="utf-8", env=e, cwd=self.proj, timeout=60)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -4237,6 +4244,14 @@ class NotWhileReading(Base):
         self.assertIn("end the turn now", text)
         self.assertEqual(started, [], "no second helper")
         self.assertFalse(os.path.exists(os.path.join(self.state, "asked", SID_A + ".json")), "mark used up")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_arm_clear_does_not_ask_again_when_the_first_answer_took_hours(self):
+        # 15/12: the question stayed open 3.5 h; the old 20-minute limit made arm-clear ask a second time.
+        out = self.ask(aged_ms=4 * 3600 * 1000)
+        text, started = out["arm-clear"]
+        self.assertNotIn("confirm:", text)
+        self.assertEqual(started, [])
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_ask_with_the_question_off_goes_straight_to_the_save(self):

@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.2 (2026-12-15)
+
+- Fix: the user was asked twice ("save and clear now?" before the save, "clear now?" after it). The mark that tells `arm-clear` the question was already asked expired after 20 minutes; if the user took longer to answer the first question (3.5 h on 15/12) the second one came. The mark now lasts 12 h, and an `ask` that asks nothing removes it.
+
 ## 0.28.1 (2026-12-14)
 
 - Fix: a message that only asks for the save-clear ("save-clear", "salvalimpa", "save and clear", "checkpoint") no longer counts as "a message after the save". With `arm-clear --now` the user's own request fell inside the 15 s margin, blocked the Stop hook, counted again after the re-arm and the automatic clear was called off.

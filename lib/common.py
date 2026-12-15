@@ -1344,11 +1344,19 @@ def reply_chars(transcript, since_ms=0):
 
 
 ASKED_DIR = os.path.join(STATE, "asked")   # asked/<session id>.json: "clear now?" was asked before the save
-ASKED_MAX_AGE_MS = 20 * 60 * 1000          # a save takes minutes; an older mark is from another save
+ASKED_MAX_AGE_MS = 12 * 3600 * 1000        # the question can wait for hours (the user is away); `ask` always rewrites or removes the mark
 
 
 def asked_path(session_id):
     return os.path.join(ASKED_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id or ""))[:120] + ".json")
+
+
+def drop_asked(session_id):
+    """Remove the mark of an earlier `ask` (a later `ask` that asks nothing must not leave it behind)."""
+    try:
+        os.unlink(asked_path(session_id))
+    except OSError:
+        pass
 
 
 def take_asked(session_id):
