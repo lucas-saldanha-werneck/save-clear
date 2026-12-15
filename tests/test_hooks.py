@@ -7,6 +7,7 @@ no real Claude session. Run: python3 tests/test_hooks.py -v
 import ast
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -467,6 +468,15 @@ class BgHelper(Base):
     def test_draft_in_the_prompt_is_not_submitted(self):
         r, keys = self.run_bg(draft="half typed")
         self.assertNotIn("/clear", keys)
+
+    def test_terminal_reply_in_the_background_prompt_is_erased_not_a_draft(self):
+        # tmux passes the terminal's DA1/DA2 answer to the prompt: the same strict rule as the terminal mode
+        junk = "?64;1;2;4;6;17;18;21;22;52c>64;2500;0c"
+        r, keys = self.run_bg(draft=junk, clears=True)
+        self.assertIn(" ".join(["BSpace"] * len(junk)), keys, "exactly the terminal reply was erased")
+        self.assertIn("/clear", keys, "then the clear went on")
+        self.assertIn("save-clear: resuming", keys)
+        self.assertNotIn(junk, keys, "the reply was never typed back")
 
     def test_resume_request_only_after_a_confirmed_clear(self):
         r, keys = self.run_bg(clears=False)
@@ -3841,6 +3851,29 @@ class ConfirmBeforeClear(Base):
         self.assertTrue(os.path.exists(self.flag_path(f"clear/{SID_A}.json")), "armed: 'go ahead' needs nothing else")
         [cmd] = started
         self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+
+    def test_an_old_installed_copy_starts_the_newest_confirm_helper(self):
+        # A long session keeps the copy it started with (15/12: 0.28.1), whose helper did not know Claude
+        # Code's newer drawing of the question. The newest installed copy's helper is the one started.
+        cache = os.path.join(self.t, "cache", "save-clear")
+        for v in ("0.28.1", "0.28.10", "0.28.9"):
+            os.makedirs(os.path.join(cache, v, "bin"))
+            shutil.copytree(os.path.join(ROOT, "lib"), os.path.join(cache, v, "lib"),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            with open(os.path.join(cache, v, "bin", "save-clear-confirm"), "w") as f:
+                f.write("")
+        os.makedirs(os.path.join(cache, "0.29.0", "bin"))  # no helper in it: skipped
+        code = ("import os, sys\n"
+                "sys.path.insert(0, os.path.join(sys.argv[1], 'lib'))\n"
+                "import common\n"
+                "print(common.newest_bin('save-clear-confirm'))\n")
+        for here, want in (("0.28.1", "0.28.10"), ("0.28.10", "0.28.10")):
+            r = subprocess.run([PY, "-c", code, os.path.join(cache, here)], capture_output=True, text=True,
+                               encoding="utf-8", env=self.env, timeout=60)
+            self.assertEqual(r.stdout.strip(), os.path.join(cache, want, "bin", "save-clear-confirm"), r.stderr)
+        r = subprocess.run([PY, "-c", code, ROOT], capture_output=True, text=True, encoding="utf-8",
+                           env=self.env, timeout=60)
+        self.assertEqual(r.stdout.strip(), os.path.join(ROOT, "bin", "save-clear-confirm"), "a checkout uses its own")
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_now_skips_the_question(self):
