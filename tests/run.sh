@@ -172,6 +172,13 @@ new_case newsid
 logf | grep -q "the user is already typing" && ok "log says the user is typing" || bad "log: $(logf)"
 "$TM" capture-pane -p -t "$PANE" | grep '❯' | tail -1 | grep -q 'my own draft$' && ok "draft intact" || bad "draft changed"
 
+echo "== T16b: the prompt holds only a terminal reply (DA1/DA2) -> erased, then the 2nd message goes out"
+new_case newsid
+"$TM" send-keys -t "$PANE" -l "?64;1;2;4;6;17;18;21;22;52c>64;2500;0c"
+"$PY" "$R/bin/save-clear-send" tmux "$PANE" "$C" "$FU" ""; rc=$?
+logf | grep -q "held only a terminal reply" && ok "log says the reply was erased" || bad "log: $(logf)"
+[ "$(typed | wc -l | tr -d ' ')" = 1 ] && typed | grep -q '^save-clear: pending questions' && ok "pane got the 2nd message once, clean" || bad "typed: $(typed | tr '\n' '|')"
+
 echo "== T17: 2nd message, the user wrote after the summary -> not sent"
 new_case newsid
 TP="$D/transcript.jsonl"

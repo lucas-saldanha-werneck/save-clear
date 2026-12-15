@@ -1866,6 +1866,25 @@ class IdleTrigger(Base):
         self.assertEqual(self.typed(), [])
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_terminal_reply_in_the_prompt_is_erased_not_a_draft(self):
+        self.session()
+        junk = "?64;1;2;4;6;17;18;21;22;52c>64;2500;0c"
+        with open(os.path.join(self.t, "draft.txt"), "w") as f:
+            f.write(junk)
+        r = self.idle("--only", SID_A)
+        self.assertIn("terminal reply", r.stdout)
+        self.assertEqual(read_text(os.path.join(self.t, "draft.txt")), "", "only the terminal reply was erased")
+        self.assertFalse(any(len(t) > 3 and t[3] == "-l" for t in self.typed()), "nothing typed this round")
+
+    def test_terminal_reply_pattern_is_strict(self):
+        sys.path.insert(0, os.path.join(ROOT, "lib"))
+        from common import is_terminal_reply
+        for yes in ["?64;1;2;4;6;17;18;21;22;52c>64;2500;0c", "\x1b[?64;1;2c", "[>64;2500;0c", "12;40R", "?64;1;2c ?64;1;2c"]:
+            self.assertTrue(is_terminal_reply(yes), yes)
+        for no in ["", "half-written idea", "5c", "12;40R please", "?64;1;2c and more", "c", ">64", "hello?64;1c"]:
+            self.assertFalse(is_terminal_reply(no), no)
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_pane_running_another_session_is_not_typed_into(self):
         self.session(sid=SID_A)
         # the pane's process now reports session B, but A's transcript is the idle one
