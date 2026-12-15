@@ -3931,6 +3931,21 @@ class ConfirmHelper(Base):
         self.assertEqual((ot, none), ("", ""), "another question, or no dialog: not ours")
         self.assertEqual(ansi, " ☐ save-clear\n❯ 1. Go ahead\n  2. Wait")
 
+    def test_dialog_is_found_with_the_ask_label_header(self):
+        # Claude Code 2.1.346 draws the header as "  Ask · save-clear" (no ☐). Before 0.28.3 the helper
+        # never saw the question then (log: "the question did not show up in 300 s").
+        code = LOAD + (
+            "m = load('bin/save-clear-confirm')\n"
+            "print(json.dumps([m.dialog(t) for t in json.loads(sys.stdin.read())]))\n")
+        ask = DIALOG.replace(" ☐ save-clear", "  Ask · save-clear")
+        mention = "  Ask · Deploy\n❯ 1. Go\n  2. Wait\n"
+        r = subprocess.run([PY, "-c", code, ROOT], input=json.dumps([ask, mention]), capture_output=True,
+                           text=True, encoding="utf-8", env=self.env, cwd=self.proj, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertTrue(got[0].startswith("  Ask · save-clear"), got[0])
+        self.assertEqual(got[1], "")
+
     def test_dialog_is_found_beside_a_side_pane(self):
         # A mod panel drawn to the right of the chat shares the screen rows: the header row reads
         # " ☐ save-clear   │? A154 ...". Before 0.20.1 the helper never saw the question there and the

@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.3 (2026-12-15)
+
+- Fix: the "save and clear now? It goes ahead by itself in 10 s" question stayed open until the user answered. Claude Code 2.1.346 draws the question's header as "Ask · save-clear" (not " ☐ save-clear"), the helper only knew the second form and logged "the question did not show up in 300 s" (59 times). It now accepts both.
+
 ## 0.28.2 (2026-12-15)
 
 - Fix: the user was asked twice ("save and clear now?" before the save, "clear now?" after it). The mark that tells `arm-clear` the question was already asked expired after 20 minutes; if the user took longer to answer the first question (3.5 h on 15/12) the second one came. The mark now lasts 12 h, and an `ask` that asks nothing removes it.
