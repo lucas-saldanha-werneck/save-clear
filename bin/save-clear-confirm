@@ -26,8 +26,9 @@ from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _l
 
 TMUX = tmux_bin() or "tmux"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-# The header chip alone on its line (" ☐ save-clear"), not a line that only mentions the word.
-HEADER = re.compile(r"[\W_]*" + re.escape(CONFIRM_HEADER) + r"[\W_]*", re.I)
+# The header chip alone on its line, not a line that only mentions the word. Claude Code draws it as
+# " ☐ save-clear" or, in 2.1.346, as "  Ask · save-clear" (a short label and a separator before the header).
+HEADER = re.compile(r"[\W_]*(?:[A-Za-z]{1,12}\s*[\u00b7\u2022:|\-\u2013]\s*)?" + re.escape(CONFIRM_HEADER) + r"[\W_]*", re.I)
 OPTION = re.compile(r"^\W{0,4}(\d)\.\s+\S")
 SETTLE_S = 1.0    # the dialog can be drawn in more than one step: a change this early is not the user
 BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
