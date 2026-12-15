@@ -537,6 +537,44 @@ def read_json(path):
         return None
 
 
+def _version_tuple(text):
+    try:
+        return tuple(int(x) for x in str(text).split("."))
+    except ValueError:
+        return None
+
+
+def newest_bin(name):
+    """Path of bin/<name> in the newest installed copy next to this one (.../save-clear/<version>/bin/<name>),
+    or this copy's own when none is newer (or this is a checkout).
+
+    A session keeps the plugin copy it started with for its whole life, so a long session calls an old
+    `save-clear`. The helpers that read Claude Code's screen (save-clear-confirm) must follow Claude Code's
+    newest drawing, which only the newest copy knows: on 15/12 every "the question did not show up" came
+    from sessions still on 0.28.1/0.28.2, whose helper did not know the "Ask · save-clear" header."""
+    own = os.path.join(BIN, name)
+    parent, here = os.path.split(ROOT)
+    mine = _version_tuple(here)
+    if not mine or os.path.basename(parent) != "save-clear":
+        return own
+    best = None
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return own
+    for d in names:
+        v = _version_tuple(d)
+        path = os.path.join(parent, d, "bin", name)
+        if v and v > mine and os.path.isfile(path) and (best is None or v > best[0]):
+            best = (v, path)
+    return best[1] if best else own
+
+
+def plugin_version():
+    """This copy's version from its .claude-plugin/plugin.json, or '?'."""
+    return str((read_json(os.path.join(ROOT, ".claude-plugin", "plugin.json")) or {}).get("version") or "?")
+
+
 def resume_turn_marker(session_id):
     """Marker file: this session is in the first turn after a resume (no question dialog allowed)."""
     return os.path.join(RESUME_TURN_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", session_id) + ".json")

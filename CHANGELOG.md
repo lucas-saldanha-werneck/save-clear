@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.5 (2026-12-15)
+
+- Fix: the "clear now?" question still went unanswered in long sessions ("the question did not show up in 300 s", 5 times on 15/12 after 0.28.3). Claude Code keeps the plugin copy a session started with, so those sessions ran the 0.28.1/0.28.2 helper, which did not know the "Ask · save-clear" header; the question was on the screen every time. `save-clear` now starts the confirm helper from the newest installed copy, and that log line names the helper's version.
+- Fix: the background mode (`claude --bg`) now erases the terminal's DA1/DA2 answer (`?64;1;2;4;6;17;18;21;22;52c>64;2500;0c`) from the prompt with the same strict rule as 0.28.4, instead of treating it as a draft.
+
 ## 0.28.4 (2026-12-15)
 
 - Fix: the automatic /clear no longer waits forever when the prompt holds only the terminal's own answer to "who are you?" (text like `?64;1;2;4;6;17;18;21;22;52c>64;2500;0c`, which lands there when a terminal answers late, for example after tmux or iTerm re-attached on a busy Mac). That text is not a draft: save-clear (and the idle trigger) now erase it, only when the whole prompt matches the strict DA/cursor-report shape, and carry on. Any other text is still treated as the user's draft and never touched.

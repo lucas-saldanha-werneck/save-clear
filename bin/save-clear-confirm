@@ -22,7 +22,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, tmux_bin  # noqa: E402
+from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, tmux_bin  # noqa: E402
 
 TMUX = tmux_bin() or "tmux"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -143,7 +143,7 @@ def main(argv):
                     first = now
                     log(f"the question is on the screen ({now - started:.1f} s after the arm); waiting {secs:g} s")
                 elif now - started > appear:
-                    log(f"the question did not show up in {appear:g} s: nothing pressed")
+                    log(f"the question did not show up in {appear:g} s: nothing pressed (helper {plugin_version()})")
                     return 0
             elif not cur:
                 log("the user answered: nothing pressed")

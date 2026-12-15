@@ -222,6 +222,13 @@ def bg_free(s):
     d = prompt_text(p)
     if d is None:
         return False, "no-prompt"
+    if d and is_terminal_reply(d):
+        # the terminal's own answer (DA/DSR) that tmux typed into the box, not a draft: erase exactly it
+        # (the whole prompt matched the strict pattern) and look again, as the terminal mode does
+        if not DRY:
+            sh([TMUX, "send-keys", "-t", s, *["BSpace"] * len(squash(d))])
+        log(f"the background prompt held only a terminal reply ({d[:40]!r}); erased it")
+        return False, "terminal-reply"
     return (False, "draft") if d else (True, "")
 
 
