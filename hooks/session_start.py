@@ -14,8 +14,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
-from common import (RESUME_FLAG, RESUME_TURN_DIR, cut_off_subagents, log, now_ms, process_start_ms,  # noqa: E402
-                    read_hook_input, resume_turn_marker, run_hook_command, save_config, save_pointer,
+from common import (BIN, RESUME_FLAG, RESUME_TURN_DIR, auto_clear_marker, cut_off_subagents, log, now_ms,  # noqa: E402
+                    process_start_ms, read_hook_input, read_json, tmux_bin, resume_turn_marker, run_hook_command, save_config, save_pointer,
                     seed_user_config, subagent_dir, transcript_of, write_json)
 
 T3_WAIT_S = 4  # the hook has 10 s (hooks.json), on_resume_command up to 5; a miss falls back to the first message
@@ -77,6 +77,34 @@ def wake_instruction():
             "If that tool is not available, skip it without comment.")
 
 
+AUTO_CLEAR_FRESH_MS = 120 * 1000  # the automatic clear wrote its marker this recently: it types the request itself
+
+
+def type_resume_after_manual_clear(hook):
+    """A /clear the user typed in a terminal (tmux): nobody types the resume request, so the summary waits for
+    the user's next message. Hand the request to save-clear-send (same checks as after the automatic clear:
+    this session in the pane, idle, EMPTY prompt, the user wrote nothing). True = handed over."""
+    if hook.get("source") != "clear":
+        return False
+    pane, sid = os.environ.get("TMUX_PANE") or "", hook.get("session_id") or ""
+    if not pane or not sid or not tmux_bin():
+        return False
+    m = read_json(auto_clear_marker(pane))
+    if isinstance(m, dict) and now_ms() - int(m.get("ts") or 0) < AUTO_CLEAR_FRESH_MS:
+        return False  # the automatic clear: its helper types the request
+    try:
+        subprocess.Popen([sys.executable, os.path.join(BIN, "save-clear-send"), "tmux", pane, sid,
+                          json.dumps({"followup": True, "resume": True, "ts": now_ms()}),
+                          str(hook.get("transcript_path") or "")],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError as e:
+        log("resume", f"manual /clear: helper not started: {e!r}")
+        return False
+    log("resume", f"manual /clear in pane {pane}: the resume request is typed by the helper")
+    return True
+
+
 def emit(context, message=""):
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
     if message:
@@ -121,8 +149,10 @@ def main():
             write_json(resume_turn_marker(hook["session_id"]), {"ts": now_ms(), "snapshot": entry["snapshot"]})
         except OSError as e:
             log("resume", f"resume-turn marker not written: {e!r}")
+    typed = type_resume_after_manual_clear(hook)
     emit(text + ("\n\n" + wake if wake else ""),
-         "save-clear: summary of the previous session loaded. Send any message (e.g. ok) to see it.")
+         "save-clear: summary of the previous session loaded; it shows up by itself in a few seconds."
+         if typed else "save-clear: summary of the previous session loaded. Send any message (e.g. ok) to see it.")
 
 
 if __name__ == "__main__":

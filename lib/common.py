@@ -1296,6 +1296,12 @@ def user_messages_since(transcript, since_ms):
     return out
 
 
+def auto_clear_marker(pane):
+    """Written by the automatic clear right before it types /clear in a tmux pane, so the SessionStart hook
+    knows the helper types the resume request itself (a /clear the user types has no fresh marker)."""
+    return os.path.join(STATE, "auto-clear", re.sub(r"[^A-Za-z0-9_-]", "_", pane or "") + ".json")
+
+
 def queued_user_messages(transcript):
     """The user's messages still waiting in Claude Code's queue (typed while Claude worked, not read yet).
 

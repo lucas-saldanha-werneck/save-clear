@@ -113,6 +113,30 @@ class Resume(Base):
         self.assertFalse(os.path.exists(self.flag_path("pending_resume.json")), "entry consumed")
         self.assertEqual(self.start(CLAUDE_PID=4242).stdout.strip(), "", "delivered only once")
 
+    @unittest.skipUnless(shutil.which("tmux") or any(os.path.exists(p) for p in (
+        "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux")), "no tmux here (Windows): nothing to type into")
+    def test_manual_clear_in_tmux_hands_the_resume_request_to_the_helper(self):
+        # A /clear the user typed (no fresh marker from the automatic clear): the summary shows up by itself.
+        self.arm(self.snapshot())
+        out = json.loads(self.start(CLAUDE_PID=4242, TMUX_PANE="%5", SAVE_CLEAR_START_DELAY="0").stdout)
+        self.assertIn("shows up by itself", out["systemMessage"])
+        with open(os.path.join(self.state, "save-clear.log")) as f:
+            self.assertIn("manual /clear in pane %5", f.read())
+
+    def test_automatic_clear_marker_keeps_the_old_message(self):
+        # The automatic clear wrote its marker: its own helper types the request, so nothing else does.
+        self.arm(self.snapshot())
+        os.makedirs(os.path.join(self.state, "auto-clear"), exist_ok=True)
+        with open(os.path.join(self.state, "auto-clear", "_5.json"), "w") as f:
+            json.dump({"ts": int(time.time() * 1000)}, f)
+        out = json.loads(self.start(CLAUDE_PID=4242, TMUX_PANE="%5").stdout)
+        self.assertIn("Send any message", out["systemMessage"])
+
+    def test_no_tmux_pane_keeps_the_old_message(self):
+        self.arm(self.snapshot())
+        out = json.loads(self.start(CLAUDE_PID=4242, TMUX_PANE="").stdout)
+        self.assertIn("Send any message", out["systemMessage"])
+
     def test_other_process_other_folder_and_compact_do_not_take_it(self):
         self.arm(self.snapshot())
         self.assertEqual(self.start(CLAUDE_PID=9999).stdout.strip(), "")            # another terminal
