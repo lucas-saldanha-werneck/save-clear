@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.6 (2026-12-17)
+
+- Fix: a message the user sent long before the save no longer calls the automatic /clear off as "arrived after the save", and typing "save-clear" again no longer hits the same wall. The waiting-queue check rebuilt Claude Code's queue from its records; when one item left the queue with no record, each later "dequeue" took the wrong item and an already-read message stayed "waiting" forever (seen 16/12, read 25 min before the save). A queued text that later shows up as the user's message now counts as delivered.
+
 ## 0.28.5 (2026-12-15)
 
 - Fix: the "clear now?" question still went unanswered in long sessions ("the question did not show up in 300 s", 5 times on 15/12 after 0.28.3). Claude Code keeps the plugin copy a session started with, so those sessions ran the 0.28.1/0.28.2 helper, which did not know the "Ask · save-clear" header; the question was on the screen every time. `save-clear` now starts the confirm helper from the newest installed copy, and that log line names the helper's version.
