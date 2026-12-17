@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.7 (2026-12-17)
+
+- New: after a /clear you type yourself in a terminal (tmux), the summary shows up by itself. Before, it was loaded but waited for your next message ("Send any message (e.g. ok) to see it"), so it looked like it had not come in. The SessionStart hook hands the resume request to the same helper the automatic clear uses (this session in the pane, idle, empty prompt, you wrote nothing). The automatic clear leaves a marker right before its /clear, so the request is never typed twice. The desktop app and the phone are unchanged.
+
 ## 0.28.6 (2026-12-17)
 
 - Fix: a message the user sent long before the save no longer calls the automatic /clear off as "arrived after the save", and typing "save-clear" again no longer hits the same wall. The waiting-queue check rebuilt Claude Code's queue from its records; when one item left the queue with no record, each later "dequeue" took the wrong item and an already-read message stayed "waiting" forever (seen 16/12, read 25 min before the save). A queued text that later shows up as the user's message now counts as delivered.
