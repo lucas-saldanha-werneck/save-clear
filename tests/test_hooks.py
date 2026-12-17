@@ -4144,6 +4144,15 @@ class NotWhileReading(Base):
         self.assertEqual(self.common("common.queued_user_messages(__import__('os').environ['TP'])", tp), ["second"])
         tp = self.transcript(q("first"), {"type": "queue-operation", "operation": "popAll", "timestamp": iso()})
         self.assertEqual(self.common("common.queued_user_messages(__import__('os').environ['TP'])", tp), [])
+        # An item that left with no record made the next dequeues take the wrong ones (Meridian, 16/12/2026):
+        # a queued text that later shows up as the user's message was delivered.
+        deq = {"type": "queue-operation", "operation": "dequeue", "timestamp": iso()}
+        tp = self.transcript(q("stale, never recorded as gone"), q("ahh abriu"), q("pode postar no discord"),
+                             deq, deq, human("ahh abriu\npode postar no discord", -10))
+        self.assertEqual(self.common("common.queued_user_messages(__import__('os').environ['TP'])", tp), [])
+        tp = self.transcript(q("stale"), q("still waiting"), deq)
+        self.assertEqual(self.common("common.queued_user_messages(__import__('os').environ['TP'])", tp),
+                         ["still waiting"])
 
     def test_reply_chars_count_only_since_the_users_last_message(self):
         tp = self.transcript(human("old", -50), text_reply("x" * 5000, -40), human("new", -30),

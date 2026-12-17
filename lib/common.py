@@ -1300,16 +1300,35 @@ def queued_user_messages(transcript):
     """The user's messages still waiting in Claude Code's queue (typed while Claude worked, not read yet).
 
     Rebuilt from the `queue-operation` records: enqueue adds, dequeue takes the oldest, remove takes that
-    text out, popAll empties the queue. Checked on 300 real transcripts: 299 end with no user message left."""
+    text out, popAll empties the queue. Checked on 300 real transcripts: 299 end with no user message left.
+
+    A queued text that later shows up as a user message was delivered, whatever the queue records say: an
+    item that left the queue with no record (seen 16/12/2026) made each later dequeue take the wrong item,
+    so a message read 25 min before the save stayed "waiting" and called the clear off every time."""
     queue = []
     for line in tail_lines(transcript) if transcript else []:
-        if '"queue-operation"' not in line:
+        is_q = '"queue-operation"' in line
+        if not is_q and not (queue and '"type":"user"' in line.replace(" ", "")):
             continue
         try:
             d = json.loads(line)
         except Exception:
             continue
-        if not isinstance(d, dict) or d.get("type") != "queue-operation":
+        if not isinstance(d, dict):
+            continue
+        if d.get("type") == "user" and not is_q:
+            m = d.get("message") or {}
+            if m.get("role") != "user" or d.get("isMeta") or d.get("isSidechain"):
+                continue
+            c = m.get("content")
+            said = c if isinstance(c, str) else " ".join(
+                b.get("text") or "" for b in c if isinstance(b, dict) and b.get("type") == "text") \
+                if isinstance(c, list) else ""
+            said = said.strip()
+            if said:
+                queue = [q for q in queue if not (isinstance(q, str) and q.strip() and q.strip() in said)]
+            continue
+        if d.get("type") != "queue-operation":
             continue
         op, c = d.get("operation"), d.get("content")
         if op == "enqueue":
