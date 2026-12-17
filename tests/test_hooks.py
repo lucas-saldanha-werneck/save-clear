@@ -113,6 +113,8 @@ class Resume(Base):
         self.assertFalse(os.path.exists(self.flag_path("pending_resume.json")), "entry consumed")
         self.assertEqual(self.start(CLAUDE_PID=4242).stdout.strip(), "", "delivered only once")
 
+    @unittest.skipUnless(shutil.which("tmux") or any(os.path.exists(p) for p in (
+        "/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux")), "no tmux here (Windows): nothing to type into")
     def test_manual_clear_in_tmux_hands_the_resume_request_to_the_helper(self):
         # A /clear the user typed (no fresh marker from the automatic clear): the summary shows up by itself.
         self.arm(self.snapshot())
