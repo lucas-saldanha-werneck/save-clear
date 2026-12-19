@@ -152,7 +152,7 @@ def main():
                    "and this turn's task is done. Run the save-clear skill now in \"save and clear\" mode "
                    f"(memory + snapshot with findings, plan, files changed and next step; arm the resume and "
                    f"the automatic /clear). Start with its step 0: run `{ask}` and do what it prints (it may "
-                   "ask the user \"clear now?\" first; on \"wait\", save nothing). If you ended the turn with "
+                   "ask the user \"clear now?\" first; on \"wait\", still save, but do not clear). If you ended the turn with "
                    "a question to the user, put that question in the snapshot's next steps. Do not start new "
                    "work first."),
     }))

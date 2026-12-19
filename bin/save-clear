@@ -211,7 +211,7 @@ def ask_instruction(secs):
             f"itself in {secs:g} s; exactly two options, in this order: 1) go ahead: save and clear, 2) wait, I am "
             f"still reading. A helper picks option 1 after {secs:g} s without an answer. "
             "Answer 1: go on with the save-and-clear steps; `arm-clear` will not ask again. "
-            "Any other answer (option 2, typed text, dismissed): save nothing and clear nothing; end the turn with "
+            "Any other answer (option 2, typed text, dismissed): do NOT arm any clear, but still save (run steps 1-5: memory, snapshot, verify; skip the clear steps); end the turn with "
             "one line saying the save-and-clear waits until the user asks for it (\"save-clear\").")
 
 

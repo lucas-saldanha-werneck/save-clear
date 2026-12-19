@@ -18,7 +18,7 @@ metadata:
 
 ## Steps
 
-0. **Save-and-clear mode only: ask first.** Run `save-clear ask`. `no question here` → step 1. A line starting with `ask:` → do what it says at once, with no text before the question. Any answer but "go ahead" → save nothing, clear nothing, end the turn with one line saying the save-and-clear waits until the user asks.
+0. **Save-and-clear mode only: ask first.** Run `save-clear ask`. `no question here` → step 1. A line starting with `ask:` → do what it says at once, with no text before the question. Any answer but "go ahead" → do NOT arm any clear, but still save: run steps 1–5 (memory, snapshot, verify), skip the clear steps, and end the turn with one line saying the clear waits until the user asks.
 
 1. **List what must survive:** decisions (with the why), state actually **verified** (not planned), next steps, open items, paths/commands/IDs costly to find. Criteria:
    - Relative dates become absolute dates.
