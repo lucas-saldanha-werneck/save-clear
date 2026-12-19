@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.8 (2026-12-19)
+
+- Change: when the automatic save-clear asks "clear now?" and the answer is "wait" (or anything but "go ahead", or the question times out unseen), it still saves the memory and the summary; it only skips the clear. Before, it saved nothing, so a full session could end with nothing saved (3 sessions on 13-14/12). The question text, step 0 of the skill and the context-limit hook say the same now.
+
 ## 0.28.7 (2026-12-17)
 
 - New: after a /clear you type yourself in a terminal (tmux), the summary shows up by itself. Before, it was loaded but waited for your next message ("Send any message (e.g. ok) to see it"), so it looked like it had not come in. The SessionStart hook hands the resume request to the same helper the automatic clear uses (this session in the pane, idle, empty prompt, you wrote nothing). The automatic clear leaves a marker right before its /clear, so the request is never typed twice. The desktop app and the phone are unchanged.

@@ -4335,7 +4335,8 @@ class NotWhileReading(Base):
         line = next(ln for ln in text.splitlines() if ln.startswith("ask:"))
         self.assertIn("Before saving anything", line)
         self.assertIn('header exactly "save-clear"', line)
-        self.assertIn("save nothing and clear nothing", line)
+        self.assertIn("do NOT arm any clear, but still save", line)
+        self.assertNotIn("save nothing", line)
         [cmd] = started
         self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
         text, started = out["arm-clear"]
