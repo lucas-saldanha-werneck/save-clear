@@ -329,14 +329,35 @@ def cmd_wake_claim():
             pass
 
 
-N_OFF = (" NEXT: do not wake the relay; say in the reply that the resume arrives with the user's next "
-         "message.")
+
+
+def off_since():
+    """The day the relay was turned off (the OFF file's date), or "" when it cannot be read."""
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(OFF)))
+    except OSError:
+        return ""
+
+
+def off_text():
+    """What to do while the relay is off: say so and offer to turn it on. It was easy to miss: it stays off for
+    every session until `on`, and the reply only asked for a /clear with no reason."""
+    day = off_since()
+    since = f" since {day}" if day else ""
+    return (f"RELAY-OFF: the relay was turned off on purpose{since} ({OFF}), for every app session, until it is "
+            "turned on; nothing queued. NEXT: do not wake the relay and do not turn it on by yourself. In the reply, "
+            "say in the user's language, before anything about /clear: \"The relay (the session that sends the "
+            f"summary back after a clear) has been off{since}, so the summary only comes back with your next message. "
+            f"Turn it on?\" If the user says yes: `{CMD} on`, then `{CMD} ensure` and `{CMD} request` again, and "
+            "follow what they print.")
+
+
 N_NONE = " NEXT: say in the reply that the resume arrives with the user's next message, with this reason."
 
 
 def enqueue(to, message, after_clear=None, delay=0.0, why="", rc_on=False):
     if os.path.exists(OFF):
-        print(f"relay turned off on purpose ({OFF}); nothing queued.{N_OFF}", file=sys.stderr)
+        print(off_text(), file=sys.stderr)
         return 3
     now = time.time()
     job = {"to": to, "message": message, "due": now + delay, "after_clear": after_clear, "why": why, "created": now}
@@ -419,7 +440,8 @@ def cmd_request():
               f"(by itself after {int(AFTER_CLEAR_RC_MAX)} s if the clear never comes).")
     elif rc == "on":
         print("RC-KEEP: Remote Control is on here and the relay is not listening (or is off, or runs an older listener), so nothing could turn it "
-              "back on after a clear. Leave it on, do not call clear_session, and reply \"You can /clear now.\"")
+              "back on after a clear. Leave it on, do not call clear_session, and reply \"You can /clear now.\""
+              + (" Say the RELAY-OFF line first." if code == 3 else ""))
     elif rc == "locked":
         print("RC-LOCKED: this session was started from Remote Control; the app locks its Remote Control "
               "and never lets a tool clear it. Do not call clear_session: reply \"You can /clear now.\" "

@@ -983,9 +983,15 @@ class Relay(Base):
     def test_off_file_refuses(self):
         self.relay("setup", RELAY_ID)
         self.relay("off")
+        noon = time.mktime((2026, 11, 29, 12, 0, 0, 0, 0, -1))
+        os.utime(os.path.join(self.state, "relay-OFF"), (noon, noon))
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertEqual(r.returncode, 3)
         self.assertEqual(self.inbox(), [])
+        # The reply must say it is off, since when, and offer to turn it on.
+        self.assertIn("RELAY-OFF", r.stderr)
+        self.assertIn("has been off since 2026-11-29", r.stderr)
+        self.assertIn("Turn it on?", r.stderr)
         self.relay("on")
         self.assertEqual(self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP).returncode, 2)
 
@@ -3556,6 +3562,7 @@ class RcClear(Base):
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertEqual(r.returncode, 3)
         self.assertIn("RC-KEEP", r.stdout)
+        self.assertIn("Say the RELAY-OFF line first", r.stdout)
         self.assertNotIn("RC-OFF-SELF", r.stdout)
 
     def test_job_without_rc_on_has_no_rcon(self):
