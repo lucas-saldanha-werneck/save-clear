@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.9 (2026-12-22)
+
+- Change: when the relay was turned off with `save-clear-relay off`, the reply now says so, with the day it was turned off, and offers to turn it on. Before, it only said "You can /clear now", so a relay left off for weeks looked like a save-clear that did not work.
+
 ## 0.28.8 (2026-12-19)
 
 - Change: when the automatic save-clear asks "clear now?" and the answer is "wait" (or anything but "go ahead", or the question times out unseen), it still saves the memory and the summary; it only skips the clear. Before, it saved nothing, so a full session could end with nothing saved (3 sessions on 13-14/12). The question text, step 0 of the skill and the context-limit hook say the same now.

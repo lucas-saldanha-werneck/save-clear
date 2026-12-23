@@ -516,7 +516,8 @@ Other commands:
 - `save-clear-relay status`: relay id, whether it is listening, whether the app shows it archived
   (with its title, model and permission mode), how many requests are queued,
   handed out but not acknowledged (`unacked`) or given up (`failed`), and the state folder.
-- `save-clear-relay off` and `on`: while off, requests are refused.
+- `save-clear-relay off` and `on`: while off, requests are refused, for every
+  app session. The save-clear reply then says since which day it is off and offers to turn it on.
 - `save-clear-relay setup <relay id> <waker id>`: when the relay's own context fills up it saves
   and clears itself (see `relay/RULES.md`), and the second session wakes it after that clear. Without
   a waker, requests wait in the inbox until someone messages the relay.
