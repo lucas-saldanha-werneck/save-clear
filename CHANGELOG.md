@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.28.10 (2026-12-24)
+
+- Change (desktop app): save-clear no longer turns Remote Control off to clear a session. Turning it back on now opens a confirmation dialog on the computer, so with nobody there it stayed off. `request` queues the resume, prints `RC-ON`, and the session calls `clear_session` with Remote Control on; if the app refuses, Remote Control stays on and the reply is "You can /clear now." `RC-OFF-SELF` and `RC-KEEP` are gone: with nothing to turn back on, a relay that is not listening is handled like any other session. Requests queued by an older version still get Remote Control turned back on. That the app accepts this comes from reading its code (19.39161.7); not tried live.
+
 ## 0.28.9 (2026-12-22)
 
 - Change: when the relay was turned off with `save-clear-relay off`, the reply now says so, with the day it was turned off, and offers to turn it on. Before, it only said "You can /clear now", so a relay left off for weeks looked like a save-clear that did not work.

@@ -104,21 +104,6 @@ def hold_for_subagents(data):
     if not agents:
         if drop_app_wait(sid):
             log(f"{sid[:8]}: the subagents it waited for are done")
-            if info.get("remoteControlUserEnabled"):
-                # clear_session called on its own after a hold, not through the Stop hook's finish steps (they
-                # run `save-clear-relay request` again, which prints the Remote Control line). The hold's deny
-                # asked to turn Remote Control back on, and the app does not clear a session while it is on.
-                # Asked once: the hold is gone, so the next call goes through.
-                relay = os.path.join(BIN, "save-clear-relay")
-                log(f"{sid[:8]}: called after the hold with Remote Control on; asked once to redo the relay steps")
-                deny("save-clear: not cleared yet: the background subagents the clear waited for are done, but "
-                     "Remote Control is on here, and the app does not clear a session while it is on. Do the "
-                     f"desktop app part of step 8 again: run `python3 \"{relay}\" ensure`, then "
-                     f"`python3 \"{relay}\" request` (the request made before the wait was taken out of the "
-                     "queue), and follow what they print: with RC-OFF-SELF, turn Remote Control off right before "
-                     "clear_session (the relay turns it back on after the clear). Then call clear_session again "
-                     "in this turn, unless they print RC-KEEP: then do not clear and reply \"You can /clear now.\"")
-                return True
             release_resume_requests(host)
         return False
     hold = read_app_wait(sid, start)
@@ -155,9 +140,7 @@ def hold_for_subagents(data):
     deny(f"save-clear: not cleared yet: {len(agents)} background subagent(s) of this session are still at work: "
          f"{describe_subagents(agents)}. In the desktop app, clear_session ends this session's process when the "
          "turn ends, and every subagent still running dies with it (its work stops halfway, its result is lost). "
-         "Do not stop them and do not call clear_session again in this turn. If you turned Remote Control off "
-         "for the clear, turn it back on now (mcp__ccd_session_mgmt__set_remote_control, session_id \"self\", "
-         "enabled true). End the turn with one short line saying the clear waits for these subagents. Each "
+         "Do not stop them and do not call clear_session again in this turn. End the turn with one short line saying the clear waits for these subagents. Each "
          "result arrives here as a task notification: handle it as usual and add it to the snapshot, in a "
          "section \"## After the save\" (its id, what it returned, what is still open). When none is left, the "
          "Stop hook tells you how to finish the clear.")
@@ -213,9 +196,7 @@ def decide(data):
     reason = ("save-clear: messages arrived during the save:\n" + lines + "\n"
               "Before clearing: 1) answer what you have not answered; 2) add to the snapshot a section "
               "'## After the save' with the FULL text of each of these messages and your answer in one line; "
-              "3) call clear_session again in this turn: the second call goes through (if you turned Remote Control "
-              "off for the clear and turned it back on after this refusal, turn it off again right before the "
-              "call). '(queued message)' = "
+              "3) call clear_session again in this turn: the second call goes through. '(queued message)' = "
               "a message still waiting to run; note in the snapshot that it was queued at clear time.")
     deny(reason)
     return False

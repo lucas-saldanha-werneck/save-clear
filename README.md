@@ -336,9 +336,7 @@ because it took the terminal behavior below for granted. Since 0.17.0:
   of a session, so the request made before the wait is not sent twice. If you wrote after the hold, the
   Stop hook does not clear: it shows a note, and you say "save-clear" when you want it. A hold older than
   12 hours lets the clear through; a hold left by an earlier process (the app quit during the wait) is
-  dropped. When Claude calls `clear_session` on its own once none is left, with Remote Control on (the
-  hold asked to turn it back on), the guard refuses once and asks for relay `ensure` and `request` again,
-  so the `RC-OFF-SELF` step comes back.
+  dropped.
 - Safety net: when a clear cuts subagents off anyway (one made outside this check), the next session's
   resume lists each one that never finished and was last active before the new process started (in the
   last 30 minutes, or named in the snapshot), with its transcript, and asks Claude to see how far it got
@@ -492,16 +490,18 @@ A request stays pending until the relay acknowledges it with `save-clear-relay a
 handed out again (after 10 minutes without an ack), at most 3 times. After that it is kept as failed
 and `status` lists it. A lost ack can make the resume request arrive twice.
 
-**Remote Control.** The app does not clear a session while its Remote Control is on. When it was
-switched on in the app (by you or a tool), `request` sees it in the app's session file and, only while
-the relay is listening, prints `RC-OFF-SELF`: the session turns its own Remote Control off right before
-`clear_session`, and the relay turns it back on (`set_remote_control ... enabled: true`, then
-`save-clear-relay rc-on-ack`) right after it sends the resume. If the clear never shows up in the app
-log within 3 minutes (`SAVE_CLEAR_RELAY_RC_MAX`), the relay turns Remote Control back on anyway; the
-resume keeps waiting for the clear (up to 15 minutes). It turns it off only when the listener beat in
-the last 15 seconds. A session started from Remote Control (phone or claude.ai) has its switch locked by the app,
-so it is never cleared by a tool: `request` prints `RC-LOCKED` and the skill says "You can /clear now."
-When the relay is not listening it prints `RC-KEEP` and nothing is turned off.
+**Remote Control.** save-clear never turns Remote Control off: turning it back on can open a confirmation
+dialog on the computer, and with nobody there it would stay off. When it was switched on in the app (by
+you or a tool), `request` sees it in the app's session file, queues the resume as usual and prints `RC-ON`:
+the session calls `clear_session` with Remote Control on; if the app refuses, Remote Control stays as it
+is and the reply is "You can /clear now." A session started from Remote Control (phone or claude.ai) is
+never cleared by a tool: `request` prints `RC-LOCKED` and the skill says "You can /clear now."
+That the app clears a session with Remote Control merely switched on comes from reading the code of
+desktop app 19.39161.7 (only a session serving a Remote Control client, one started from it, is refused);
+it was not tried live, and an older app refused once (11/11/2026).
+The relay still turns Remote Control on for `job --rc-on` and for requests queued by an older save-clear
+(`set_remote_control ... enabled: true`, then `save-clear-relay rc-on-ack`): right after it sends the
+resume, or after 3 minutes (`SAVE_CLEAR_RELAY_RC_MAX`) without the clear in the app log.
 
 **It wakes itself after an app restart.** Quitting or restarting the app kills the relay's listener, and
 nothing messages the relay afterwards. So the SessionStart hook of every app session asks

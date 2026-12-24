@@ -3206,27 +3206,15 @@ class AppClearWaitsForSubagents(Base):
         self.assertIsNone(self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP))
         self.assertFalse(self.held())
 
-    def test_a_direct_call_after_the_hold_with_remote_control_on_is_asked_once_to_redo_the_relay_steps(self):
-        # The hold's deny asks to turn Remote Control back on. Claude may then call clear_session on its own
-        # (seen live with 0.17.0) instead of through the Stop hook's steps, which print RC-OFF-SELF again;
-        # the app does not clear a session while its Remote Control is on.
+    def test_a_direct_call_after_the_hold_with_remote_control_on_goes_through(self):
         self.app_row(remoteControlUserEnabled=True)
         tp = self.transcript(SID_A, ClearGuard.SKILL)
         self.agent("arc2")
-        self.assertIn("turn it back on now", self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP)["permissionDecisionReason"])
+        reason = self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP)["permissionDecisionReason"]
+        self.assertNotIn("Remote Control", reason)
         self.agent("arc2", finished=True, age_s=300)
-        out = self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP)
-        self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn("Remote Control is on here", out["permissionDecisionReason"])
-        self.assertIn("save-clear-relay\" request", out["permissionDecisionReason"])
-        self.assertIn("RC-OFF-SELF", out["permissionDecisionReason"])
+        self.assertIsNone(self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP))
         self.assertFalse(self.held())
-        self.assertIsNone(self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP), "asked once: the next call goes through")
-        self.app_row(remoteControlUserEnabled=False)
-        self.agent("arc3")
-        self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP)
-        self.agent("arc3", finished=True, age_s=300)
-        self.assertIsNone(self.guard(tp, CLAUDE_CODE_HOST_SESSION_ID=APP), "Remote Control off: goes through")
 
 
 EXAMPLE = os.path.join(ROOT, "config.example.json")
@@ -3441,8 +3429,8 @@ class RcIdleOff(Base):
 
 
 class RcClear(Base):
-    """A session with Remote Control on: the app will not clear it, so it turns its own Remote Control
-    off right before clear_session and the relay turns it back on after the resume."""
+    """A session with Remote Control on keeps it on through the clear. The relay turns it on only for
+    `job --rc-on` and for requests queued by an older save-clear."""
 
     def relay(self, *args, **env):
         return self.run_py("bin/save-clear-relay", args, **env)
@@ -3462,24 +3450,9 @@ class RcClear(Base):
         with open(os.path.join(self.sessions, APP + ".json"), "w") as f:
             json.dump(row, f)
 
-    def heartbeat(self, rcon=True):
+    def heartbeat(self):
         with open(os.path.join(self.state, "relay-listener.alive"), "w") as f:
             f.write(f"{os.getpid()} {int(time.time())}\n")
-        caps = os.path.join(self.state, "relay-listener.caps")
-        if rcon:
-            with open(caps, "w") as f:
-                f.write(f"{os.getpid()} rcon\n")
-        elif os.path.exists(caps):
-            os.unlink(caps)
-
-    def test_older_listener_keeps_it_on(self):
-        self.app_row(remoteControlUserEnabled=True)
-        self.heartbeat(rcon=False)                    # a 0.9.x listener writes no caps file
-        r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("RC-KEEP", r.stdout)
-        self.assertNotIn("RC-OFF-SELF", r.stdout)
-        self.assertFalse(self.job().get("rc_on"))
 
     def test_listener_writes_its_caps(self):
         r = self.relay("listen", SAVE_CLEAR_RELAY_POLL="0.2", SAVE_CLEAR_RELAY_MAXWAIT="0.5")
@@ -3493,29 +3466,40 @@ class RcClear(Base):
         with open(os.path.join(d, name)) as f:
             return json.load(f)
 
-    def test_rc_on_and_listening_turns_itself_off(self):
+    def assert_kept_on(self, r):
+        self.assertIn("RC-ON", r.stdout)
+        self.assertIn("never call set_remote_control", r.stdout)
+        self.assertNotIn("enabled=false", r.stdout)
+        self.assertNotIn("rc_on", self.job())
+
+    def test_rc_on_and_listening_keeps_it_on(self):
         self.app_row(remoteControlUserEnabled=True)
         self.heartbeat()
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("RC-OFF-SELF", r.stdout)
-        self.assertIn("session_id=self enabled=false", r.stdout)
-        self.assertTrue(self.job().get("rc_on"))
+        self.assert_kept_on(r)
 
-    def test_rc_on_but_relay_not_listening_keeps_it_on(self):
+    def test_rc_on_with_the_relay_not_listening_keeps_it_on(self):
         self.app_row(remoteControlUserEnabled=True)
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn("RC-KEEP", r.stdout)
-        self.assertNotIn("RC-OFF-SELF", r.stdout)
-        self.assertFalse(self.job().get("rc_on"))
+        self.assert_kept_on(r)
+
+    def test_a_refused_clear_never_turns_remote_control_on_by_timeout(self):
+        self.app_row(remoteControlUserEnabled=True)
+        self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
+        with open(self.env["SAVE_CLEAR_APP_LOG"], "w") as f:
+            f.write("2026-01-01 00:00:00 [info] nothing\n")
+        r = self.relay("listen", SAVE_CLEAR_RELAY_POLL="0.2", SAVE_CLEAR_RELAY_MAXWAIT="1",
+                       SAVE_CLEAR_RELAY_RC_MAX="0")
+        self.assertEqual(r.stdout.strip(), "IDLE")
+        self.assertNotIn("rc_on", self.job())
 
     def test_started_from_remote_control_is_locked(self):
         self.app_row(remoteControlUserEnabled=None, remoteControlSpawn={"ccrSessionId": "cse_x"})
         self.heartbeat()
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertIn("RC-LOCKED", r.stdout)
-        self.assertNotIn("RC-OFF-SELF", r.stdout)
         self.assertFalse(self.job().get("rc_on"))
 
     def test_rc_off_prints_nothing_about_it(self):
@@ -3555,15 +3539,13 @@ class RcClear(Base):
         self.assertIn("TEXT: hello", r.stdout)
         self.assertNotIn("RCON", r.stdout)
 
-    def test_rc_on_with_the_relay_off_keeps_it_on(self):
+    def test_rc_on_with_the_relay_off(self):
         self.app_row(remoteControlUserEnabled=True)
-        self.heartbeat()
         self.relay("off")
         r = self.relay("request", CLAUDE_CODE_HOST_SESSION_ID=APP)
         self.assertEqual(r.returncode, 3)
-        self.assertIn("RC-KEEP", r.stdout)
-        self.assertIn("Say the RELAY-OFF line first", r.stdout)
-        self.assertNotIn("RC-OFF-SELF", r.stdout)
+        self.assertIn("RC-ON", r.stdout)
+        self.assertNotIn("enabled=false", r.stdout)
 
     def test_job_without_rc_on_has_no_rcon(self):
         self.relay("job", "--to", APP, "--message", "hello")
