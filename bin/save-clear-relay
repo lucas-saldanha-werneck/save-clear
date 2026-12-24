@@ -16,6 +16,7 @@ its own, and nothing is ever typed into a text box.
   save-clear-relay off | on             turn the relay off on purpose / back on
   save-clear-relay request              the calling app session asks for its resume after its clear
   save-clear-relay job --to local_<id> [--message TEXT] [--after-clear local_<id>] [--in S] [--why W] [--rc-on]
+                                        (--rc-on: turn the target's Remote Control on after delivery)
   save-clear-relay listen               the relay's listener (run in the background by the relay)
   save-clear-relay ack <name> ok|failed the relay reports a delivery; a request stays pending until then
   save-clear-relay rc-sweep [--dry-run] sessions with Remote Control on and no message from the person
@@ -23,7 +24,7 @@ its own, and nothing is ever typed into a text box.
                                         them out as RCOFF lines, like the listener does once an hour
   save-clear-relay rc-ack <id> ok|failed  the relay reports turning a session's Remote Control off
   save-clear-relay rc-on-ack <id> ok|failed  the relay reports turning a session's Remote Control back on
-                                        after its clear (requests made with Remote Control on)
+                                        (`job --rc-on`, or a request queued by an older save-clear)
   save-clear-relay wake-claim           (SessionStart hook) when the listener has been dead for a while, claim the
                                         wake (once per cool-down) and print the text to send_message to the relay
   save-clear-relay clear-count          how many clears of the relay the app log shows
@@ -88,10 +89,10 @@ CMD = f'python3 "{SELF}"'
 ID_RE = re.compile(r"local_[0-9a-f-]{36}")
 ALIVE_S = 60          # a heartbeat older than this = not listening
 AFTER_CLEAR_MAX = 900  # 15 min without the target's clear: drop the request
-# A request made with Remote Control on: the session turned its own Remote Control off to be cleared.
-# Without its clear in this many seconds, the relay turns Remote Control back on anyway (no resume).
+# A job with `rc_on` (`job --rc-on`, or a request queued by an older save-clear, whose session turned its own
+# Remote Control off to be cleared): without its clear in this many seconds, the relay turns Remote Control on
+# anyway (no resume). `request` never sets the mark: it leaves Remote Control as it is.
 AFTER_CLEAR_RC_MAX = float(os.environ.get("SAVE_CLEAR_RELAY_RC_MAX", "180"))
-RC_ALIVE_S = 15  # a session turns its Remote Control off only when the listener beat this recently
 POLL = float(os.environ.get("SAVE_CLEAR_RELAY_POLL", "3"))
 MAXWAIT = float(os.environ.get("SAVE_CLEAR_RELAY_MAXWAIT", str(6 * 3600)))  # exit so the relay re-arms
 GRACE = float(os.environ.get("SAVE_CLEAR_RELAY_GRACE", "60"))  # app log missing: deliver after this
@@ -149,10 +150,10 @@ def app_session(sid):
 
 def rc_self(sid):
     """Remote Control of an app session, from the app's JSON:
-    "on"     switched on in the app (by the person or a tool): the app refuses to clear the session
-             while it is on, but the session may turn it off, be cleared, and get it back from the relay;
-    "locked" the session was started from Remote Control (phone or claude.ai): the app locks its switch,
-             so it can never be cleared by a tool;
+    "on"     switched on in the app (by the person or a tool): it stays on; the clear is tried as it is, because
+             turning it back on may open a confirmation dialog on the computer that nobody is there to answer;
+    "locked" the session was started from Remote Control (phone or claude.ai): the app never lets a tool
+             clear it;
     "off"    off, or unknown."""
     v = app_session(sid)
     if not isinstance(v, dict):
@@ -189,19 +190,6 @@ def listening(max_age=ALIVE_S):
         if os.name != "nt":
             os.kill(int(pid), 0)
         return time.time() - int(t) < max_age
-    except Exception:
-        return False
-
-
-def listener_rcon():
-    """True when the running listener prints RCON lines (0.10.0 and later). An older listener would
-    never turn a session's Remote Control back on, so a session must not turn it off for it."""
-    try:
-        with open(ALIVE, encoding="utf-8") as f:
-            pid = f.read().split()[0]
-        with open(CAPS, encoding="utf-8") as f:
-            caps = f.read().split()
-        return bool(caps) and caps[0] == pid and "rcon" in caps[1:]
     except Exception:
         return False
 
@@ -425,23 +413,16 @@ def cmd_request():
         print(f"this session IS the relay: follow the \"Context full\" part of `{CMD} rules` instead", file=sys.stderr)
         return 1
     rc = rc_self(me)
-    # Turn Remote Control off only while the relay is listening: it is the one that turns it back on.
-    rc_off = rc == "on" and listening(RC_ALIVE_S) and listener_rcon()
-    code = enqueue(me, resume_msg(), after_clear=me, why="save-clear", rc_on=rc_off)
+    # Never rc_on here: Remote Control is left as it is, so the relay has nothing to turn back on.
+    code = enqueue(me, resume_msg(), after_clear=me, why="save-clear")
     if code in (0, 2) and _log_lines() is None:
         print(f"WARNING: app log not found ({app_log()}): the relay cannot see the clear, so it sends the resume "
               f"{int(GRACE)} s after this request without proof that the clear happened. Set SAVE_CLEAR_APP_LOG "
               "to the app's main.log to fix it.", file=sys.stderr)
-    if code == 0 and rc_off:
-        print("RC-OFF-SELF: Remote Control is on here, and the app does not clear a session while it is on. "
-              "Right before clear_session, call mcp__ccd_session_mgmt__set_remote_control with "
-              "session_id=self enabled=false. If clear_session is refused, turn it back on at once "
-              "(enabled=true). After the clear the relay sends the resume and turns Remote Control back on "
-              f"(by itself after {int(AFTER_CLEAR_RC_MAX)} s if the clear never comes).")
-    elif rc == "on":
-        print("RC-KEEP: Remote Control is on here and the relay is not listening (or is off, or runs an older listener), so nothing could turn it "
-              "back on after a clear. Leave it on, do not call clear_session, and reply \"You can /clear now.\""
-              + (" Say the RELAY-OFF line first." if code == 3 else ""))
+    if rc == "on":
+        print("RC-ON: Remote Control is on here. Leave it on: never call set_remote_control for this clear, even "
+              "if a refusal suggests it (turning it back on may need a click on the computer). Call clear_session "
+              "as usual. If it is refused, leave Remote Control as it is and reply \"You can /clear now.\"")
     elif rc == "locked":
         print("RC-LOCKED: this session was started from Remote Control; the app locks its Remote Control "
               "and never lets a tool clear it. Do not call clear_session: reply \"You can /clear now.\" "
@@ -921,6 +902,8 @@ def cmd_listen():
         if not take_over(lock):
             print("ALREADY")  # another listener is alive: the relay does NOT start one again
             return 0
+    # "rcon" = this listener handles rc_on jobs. A session still running an older save-clear reads it before
+    # turning its Remote Control off.
     with open(CAPS, "w", encoding="utf-8") as f:
         f.write(f"{os.getpid()} rcon\n")
     rlog("listening")

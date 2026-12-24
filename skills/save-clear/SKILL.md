@@ -80,7 +80,7 @@ metadata:
    - **`app`:** without the `mcp__ccd_session_mgmt__clear_session` tool (ToolSearch if only listed) → "You can /clear now." and stop. Otherwise:
      1. A `subagents running:` line → do what it says: end the turn with the step 7 reply saying the clear waits for them (the app's clear would kill them); add each result under `## After the save`; the Stop hook asks for the rest when none is left.
      2. `python3 "${CLAUDE_PLUGIN_ROOT}/bin/save-clear-relay" ensure`, then `... save-clear-relay request`. Do every `DO <n>:` line in order (a failed one is only noted) and every `NEXT:` / `RC-…` / wake instruction they print. `RELAY-OFF` → say it in the step 7 reply and offer to turn the relay on. Never create a relay another way. Exit 1 "this session IS the relay" → follow only the "Context full" part of `save-clear-relay rules`.
-     3. Write the step 7 reply (after `RC-OFF-SELF` add: "Remote Control drops for a moment and comes back with the summary."). Last actions: after `RC-OFF-SELF`, `set_remote_control` self `enabled: false`; then `clear_session` with `session_id: "self"`. If it refuses: turn Remote Control back on if you turned it off; a refusal starting with `save-clear:` → do what it says; any other → change the reply to "You can /clear now." After `RC-KEEP` / `RC-LOCKED` skip `clear_session` and reply "You can /clear now."
+     3. Write the step 7 reply. Last action: `clear_session` with `session_id: "self"`. Never call `set_remote_control` for the clear: Remote Control stays as it is (`RC-ON`). If it refuses: a refusal starting with `save-clear:` → do what it says; any other → change the reply to "You can /clear now." After `RC-LOCKED` skip `clear_session` and reply "You can /clear now."
 
 ## Resume ("save-clear: resuming")
 
