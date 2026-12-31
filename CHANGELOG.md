@@ -7,6 +7,7 @@ Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 - New: the summary keeps a list of what you asked for and is not done yet (`## Requests not done yet`), in your own words. It is carried from summary to summary: an item leaves only when it is done, with proof, or when you cancel it. Before, a request could be read, written down and then lost at the next clear (30/12: asked at 08:15, forgotten, asked again at 17:43).
 - `save-clear dir --project` prints the open requests of the previous summary, and the resume tells Claude to name each open request.
 - `arm-resume` puts a request back on the list by itself when its words are nowhere in the new summary, and prints a `check:` line about it (also when the section is missing). It never stops the save or the clear.
+- Fix: a message with an image, sent while Claude was working, broke the Stop hook (`'list' object has no attribute 'strip'`), so the automatic clear did not happen (6 times on 28 and 30/12).
 
 ## 0.28.10 (2026-12-24)
 

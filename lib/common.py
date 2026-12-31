@@ -1284,7 +1284,7 @@ def user_messages_since(transcript, since_ms):
         txt = ""
         att = d.get("attachment") or {}
         if d.get("type") == "attachment" and att.get("type") == "queued_command":
-            txt = att.get("prompt", "")
+            txt = _text_of(att.get("prompt"))  # a list of blocks when the message has an image
         elif d.get("type") == "queue-operation" and d.get("operation") == "enqueue":
             c = d.get("content")
             txt = c if isinstance(c, str) and c.strip() not in cancelled else ""
@@ -1397,7 +1397,7 @@ def reply_chars(transcript, since_ms=0):
         txt = ""
         att = d.get("attachment") or {}
         if kind == "attachment" and isinstance(att, dict) and att.get("type") == "queued_command":
-            txt = att.get("prompt", "")
+            txt = _text_of(att.get("prompt"))  # a list of blocks when the message has an image
         elif kind == "user":
             c = (d.get("message") or {}).get("content")
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):

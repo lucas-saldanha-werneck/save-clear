@@ -2195,6 +2195,18 @@ class UserConfig(Base):
         out = self.py("print(json.dumps(common.user_messages_since(ARGS[0], 0)))", tp)
         self.assertEqual(json.loads(out), ["[image]", "<3 thanks"])
 
+    def test_queued_message_made_of_blocks_does_not_crash(self):
+        tp = os.path.join(self.t, "t.jsonl")
+        prompt = [{"type": "text", "text": "look at this"}, {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]
+        with open(tp, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": iso(5),
+                                "message": {"content": [{"type": "text", "text": "x" * 900}]}}) + "\n")
+            f.write(json.dumps({"type": "attachment", "timestamp": iso(6),
+                                "attachment": {"type": "queued_command", "prompt": prompt}}) + "\n")
+        out = self.py("print(json.dumps(common.user_messages_since(ARGS[0], 0)))", tp)
+        self.assertEqual(json.loads(out), ["look at this"])
+        self.assertEqual(self.py("print(common.reply_chars(ARGS[0]))", tp), "0", "it starts a new turn")
+
     def test_short_custom_resume_message_does_not_hide_the_users_own_words(self):
         self.config(resume_message="go on")
         tp = os.path.join(self.t, "t.jsonl")
