@@ -1,6 +1,6 @@
 {
   "name": "save-clear",
-  "version": "0.29.1",
+  "version": "0.30.0",
   "description": "Saves decisions and next steps, clears the context, and the next session starts from them.",
   "author": {
     "name": "Lucas Saldanha Werneck",
@@ -37,6 +37,16 @@
       "type": "string",
       "title": "Publish the summary as a link (optional)",
       "description": "on: when the Artifact tool is available, the skill publishes the summary as a private claude.ai page and the next session shows the link first. Useful from a phone, where /clear wipes the screen.",
+      "options": [
+        "off",
+        "on"
+      ],
+      "default": "off"
+    },
+    "clear_needs_link": {
+      "type": "string",
+      "title": "Clear only when there is a link (optional)",
+      "description": "on: the automatic /clear happens only when the summary has a link (summary_url) to go back to. Without one the summary is still saved and the conversation stays on the screen. Use with publish_link or your own extra step.",
       "options": [
         "off",
         "on"

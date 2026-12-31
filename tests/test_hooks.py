@@ -3916,6 +3916,28 @@ class ConfirmBeforeClear(Base):
         self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_clear_needs_link(self):
+        flag = self.flag_path(f"clear/{SID_A}.json")
+        on = dict(SAVE_CLEAR_CLEAR_NEEDS_LINK="on", SAVE_CLEAR_CONFIRM_SECONDS="0")
+        snap = self.snapshot()
+        self.arm(snap)
+        out, started = self.arm_tmux(**on)
+        self.assertIn("mode=held", out)
+        self.assertEqual((started, os.path.exists(flag)), ([], False), "no link: nothing armed")
+        with open(snap, encoding="utf-8") as f:
+            body = f.read()
+        with open(snap, "w", encoding="utf-8") as f:
+            f.write("---\nsummary_url: https://example.com/a\n---\n" + body)
+        self.assertIn("mode=tmux", self.arm_tmux(**on)[0])
+        self.assertTrue(os.path.exists(flag), "with a link it is armed")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_clear_needs_link_is_off_by_default_and_now_skips_it(self):
+        self.arm(self.snapshot())
+        self.assertIn("mode=tmux", self.arm_tmux(SAVE_CLEAR_CONFIRM_SECONDS="0")[0])
+        self.assertIn("mode=tmux", self.arm_tmux(["--now"], SAVE_CLEAR_CLEAR_NEEDS_LINK="on")[0])
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_zero_turns_the_question_off(self):
         out, started = self.arm_tmux(SAVE_CLEAR_CONFIRM_SECONDS="0")
         self.assertIn("mode=tmux", out)
@@ -4195,8 +4217,9 @@ class NotWhileReading(Base):
                 f.write(json.dumps(r) + "\n")
         return p
 
-    def cap(self, tp, **env):
-        return self.run_py("hooks/context_cap.py", stdin={"session_id": SID_A, "transcript_path": tp},
+    def cap(self, tp, last="", **env):
+        return self.run_py("hooks/context_cap.py",
+                           stdin={"session_id": SID_A, "transcript_path": tp, "last_assistant_message": last},
                            CLAUDE_CODE_ENTRYPOINT="cli", **env)
 
     def write_flag(self, **extra):
@@ -4263,10 +4286,14 @@ class NotWhileReading(Base):
         with open(self.flag_path("save-clear.log")) as f:
             self.assertIn("this reply is long", f.read())
 
-    def test_cap_does_not_wait_when_far_over_the_limit(self):
+    def test_cap_waits_after_a_long_reply_however_far_over_the_limit(self):
         rows = (human("explain it all", -60), text_reply("long " * 400, -50))
-        self.assertEqual(self.cap(self.transcript(*rows, tokens=172000)).stdout, "", "just over: the user is reading")
-        self.assertIn('"block"', self.cap(self.transcript(*rows, tokens=173000)).stdout, "15% over: asks now")
+        self.assertEqual(self.cap(self.transcript(*rows, tokens=300000)).stdout, "", "the user is reading")
+
+    def test_cap_counts_a_reply_the_transcript_does_not_have_yet(self):
+        tp = self.transcript(human("explain it all", -60), text_reply("ok", -50))
+        self.assertEqual(self.cap(tp, last="long " * 400).stdout, "", "length from the hook input")
+        self.assertIn('"block"', self.cap(tp, last="ok").stdout)
 
     def test_cap_asks_after_a_short_reply(self):
         tp = self.transcript(human("explain it all", -60), text_reply("long " * 400, -50))

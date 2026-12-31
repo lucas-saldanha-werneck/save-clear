@@ -284,6 +284,20 @@ def open_requests(summary):
     return [i for i in items if i.strip(" -*.").lower() not in NONE_WORDS]
 
 
+def link_of(session_id):
+    """(snapshot, summary_url or "") of the newest resume this session armed; ("", "") when there is none."""
+    mine = [e for e in read_entries() or [] if session_id and e.get("session_id") == session_id]
+    if not mine:
+        return "", ""
+    snap = max(mine, key=lambda x: int(x.get("ts") or 0)).get("snapshot") or ""
+    try:
+        with open(snap, encoding="utf8") as f:
+            m = URL_RE.search(f.read())
+    except (OSError, ValueError):
+        return snap, ""
+    return snap, m.group(1) if m else ""
+
+
 def requests_of(path):
     """open_requests of a snapshot file; None when it cannot be read or has no such section."""
     try:

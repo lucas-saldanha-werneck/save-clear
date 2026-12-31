@@ -133,6 +133,7 @@ it, and an existing file is never overwritten, so edit it freely.
 | `snapshot_dir` | `SAVE_CLEAR_SNAPSHOT_DIR` | `~/.claude/snapshots` | Where summaries and the compaction backups go |
 | `notify_command` | `SAVE_CLEAR_NOTIFY` | empty (off) | A program called with one line of text when the automatic `/clear` fails, is refused or stops halfway, and when it succeeds in tmux |
 | `publish_link` | `SAVE_CLEAR_PUBLISH_LINK` | `off` | `on`: the skill publishes the summary as a private claude.ai page (when the Artifact tool is available), and the next session shows that link first |
+| `clear_needs_link` | `SAVE_CLEAR_CLEAR_NEEDS_LINK` | `off` | `on`: the automatic `/clear` happens only when the summary has a link (`summary_url:`) to go back to. Without one the summary is saved and the conversation stays on the screen |
 | `context_cap_tokens` | `SAVE_CLEAR_CAP_TOKENS` | `150000` | When the context passes this many tokens, Claude runs save-clear at the end of the turn. `0` = off. A long conversation re-reads its whole context on every turn, so clearing around 150k saves usage. Before 0.13.0 the default was `300000` |
 | `idle_minutes` | `SAVE_CLEAR_IDLE_MINUTES` | `50` | Idle trigger only (after `./install.sh --idle`): minutes a session must be idle before it runs save-clear. `0` = off |
 | `idle_min_tokens` | `SAVE_CLEAR_IDLE_MIN_TOKENS` | `80000` | Idle trigger only: sessions with a smaller context are left alone |

@@ -32,7 +32,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
-from common import (ASKED_DIR, BIN, CONFIRM_HEADER, MAX_REARMS, all_clears, newest_bin, asked_path, drop_asked, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
+from common import (ASKED_DIR, BIN, CONFIRM_HEADER, clear_needs_link, MAX_REARMS, all_clears, newest_bin, asked_path, drop_asked, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
                     describe_subagents, desktop_app_session, extra_steps,
                     hold_resume_requests, kill_background_tasks, language, process_start_ms, log, mark_app_wait, now_ms, pending_subagents, publish_link, read_json,
                     resume_turn_marker, FALLBACK_NOTES, run_hook_command, seed_user_config, setting, snapshot_dir,
@@ -332,6 +332,18 @@ def cmd_arm_clear(args):
     env = os.environ
     sid = env.get("CLAUDE_CODE_SESSION_ID") or (args[0] if args else "")
     ep = env.get("CLAUDE_CODE_ENTRYPOINT") or "cli"
+    if clear_needs_link() and "--now" not in args:
+        # The screen is what the user may still be reading: without a link to go back to, it stays.
+        snap, url = resume.link_of(sid)
+        if not url:
+            log("arm", f"no automatic clear for session {sid[:8] or '?'}: no summary_url in "
+                       f"{os.path.basename(snap) or 'an armed snapshot'} (clear_needs_link)")
+            print("save-clear: mode=held (clear_needs_link: the snapshot has no summary_url link)")
+            print("Do NOT clear. If the link step was not tried, or can be tried again, do it now, put the URL in the "
+                  "snapshot's `summary_url:` line and run arm-clear again (one retry). Otherwise end the turn with "
+                  "the step 7 reply, but replace its closing line with one that says: the summary is saved, the "
+                  "conversation was NOT cleared because it has no link, and why the link failed.")
+            return 0
     t3 = t3_session(env)
     if t3 and env.get("TMUX_PANE") and tmux_bin() and sid and check("tmux", env["TMUX_PANE"], sid)[0] == 0:
         t3 = False  # a pane proven to run this session wins, as below for an inherited app entrypoint
