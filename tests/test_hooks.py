@@ -4263,6 +4263,11 @@ class NotWhileReading(Base):
         with open(self.flag_path("save-clear.log")) as f:
             self.assertIn("this reply is long", f.read())
 
+    def test_cap_does_not_wait_when_far_over_the_limit(self):
+        rows = (human("explain it all", -60), text_reply("long " * 400, -50))
+        self.assertEqual(self.cap(self.transcript(*rows, tokens=172000)).stdout, "", "just over: the user is reading")
+        self.assertIn('"block"', self.cap(self.transcript(*rows, tokens=173000)).stdout, "15% over: asks now")
+
     def test_cap_asks_after_a_short_reply(self):
         tp = self.transcript(human("explain it all", -60), text_reply("long " * 400, -50))
         self.assertEqual(self.cap(tp).stdout, "")

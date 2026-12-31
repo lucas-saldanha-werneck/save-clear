@@ -245,6 +245,7 @@ a session that already armed its `/clear` or armed a resume in the last 15 minut
 app relay session. It also waits while a message from you sits in the queue (answering it comes
 first), and right after a long reply (800 characters or more of Claude's text since your last
 message; you are probably reading it): it asks at the end of a shorter turn, at most 3 turns later.
+Once the context is 15% over the limit, a long reply no longer makes it wait.
 
 ### Ask before the clear
 
