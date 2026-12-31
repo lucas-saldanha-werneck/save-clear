@@ -3110,9 +3110,14 @@ class Subagents(Base):
             self.assertEqual("each result arrives in THIS conversation as a task notification" in ctx, named, body)
 
     def test_resume_names_open_requests_only_if_listed(self):
+        cfg = os.path.join(self.t, "cfg")
+        os.makedirs(os.path.join(cfg, "projects", "p"))
+        with open(os.path.join(cfg, "projects", "p", SID_A + ".jsonl"), "w") as f:  # a request needs its message
+            f.write(json.dumps({"type": "user", "uuid": "0000000a-0000", "timestamp": "2026-03-04T12:00:00.000Z",
+                                "message": {"content": "pro rata in the calculator"}}) + "\n")
         for body, named in (("## Requests not done yet\nnone\n", False), ("", False),
-                            ('## Requests not done yet\n- "pro rata in the calculator" (30/12 08:15): not started\n', True)):
-            self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))
+                            ('## Requests not done yet\n- "pro rata in the calculator" | 2026-03-04 | u-0000000a | not started\n', True)):
+            self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body), CLAUDE_CONFIG_DIR=cfg)
             ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertEqual("The user asked for things that are not done yet" in ctx, named, body)
 
