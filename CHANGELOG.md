@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.29.1 (2026-12-30)
+
+- Fix: a long reply no longer delays the "save now" request once the context is 15% over the limit. Before, it could wait 3 turns in a row, and a session grew from 258k to 347k tokens and was compacted before it was saved.
+
 ## 0.29.0 (2026-12-30)
 
 - New: the summary keeps a list of what you asked for and is not done yet (`## Requests not done yet`), in your own words. It is carried from summary to summary: an item leaves only when it is done, with proof, or when you cancel it. Before, a request could be read, written down and then lost at the next clear (30/12: asked at 08:15, forgotten, asked again at 17:43).

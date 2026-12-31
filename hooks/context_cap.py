@@ -12,7 +12,8 @@ It does nothing when:
   drops below the limit again (a compaction), the next crossing asks again;
 - a message from the user is waiting in the queue: answering it comes first (the next end of turn asks);
 - this turn's reply is long (the user is probably still reading it): it waits for a shorter turn, at most
-  3 turns in a row, then asks anyway.
+  3 turns in a row, then asks anyway. Well over the limit (15%) it does not wait: Claude Code could
+  compact the conversation before the save.
 When it asks, Claude starts with `save-clear ask`: in a tmux terminal the "clear now?" question comes
 BEFORE the save, so "wait" keeps the screen as it is and nothing is saved or cleared.
 """
@@ -33,6 +34,7 @@ RECENT_SAVE_MS = 15 * 60 * 1000
 MARK_MAX_AGE_S = 7 * 24 * 3600
 CAP_DIR = os.path.join(STATE, "cap")
 MAX_DEFERS = 3  # long replies in a row the ask waits for
+NO_DEFER_AT = 1.15  # times the limit: from here on a long reply no longer delays the ask
 
 
 def cap_tokens():
@@ -133,7 +135,7 @@ def main():
     chars, long_at = reply_chars(tp), long_reply_chars()
     deferred = read_json(defer)
     deferred = int(deferred.get("n") or 0) if isinstance(deferred, dict) else 0
-    if long_at and chars >= long_at and deferred < MAX_DEFERS:
+    if long_at and chars >= long_at and deferred < MAX_DEFERS and ctx < cap * NO_DEFER_AT:
         write_json(defer, {"n": deferred + 1})
         log("cap", f"session {sid[:8]} at {ctx} tokens: this reply is long ({chars} chars), the user may be "
                    f"reading it; not asking now ({deferred + 1} of {MAX_DEFERS})")
