@@ -1,6 +1,6 @@
 # save-clear evals (draft)
 
-20 cases for `claude plugin eval` (format: `<case>/prompt.md` + `<case>/graders/*.md`, see
+21 cases for `claude plugin eval` (format: `<case>/prompt.md` + `<case>/graders/*.md`, see
 https://code.claude.com/docs/en/plugin-evals, page last modified 2026-12-06). Each case is a
 situation taken from real use (names, clients and secrets removed) and what must / must not happen.
 

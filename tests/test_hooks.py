@@ -212,6 +212,46 @@ class Resume(Base):
         r = self.run_py("bin/save-clear", ["dir", "--project", "x"], CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CONFIG_DIR=cfg)
         self.assertIn("transcript: " + tp, r.stdout)
 
+    def summary_with(self, name, requests, previous="null"):
+        os.makedirs(self.snaps, exist_ok=True)
+        p = os.path.join(self.snaps, name)
+        with open(p, "w", encoding="utf8") as f:
+            f.write(f"---\nsession_id: x\nprevious_snapshot: {previous}\nproject: my-proj\n---\n# s\n## Last topic\nx\n"
+                    + requests + "## What was done\n- other bullet\n")
+        return p
+
+    def test_dir_project_prints_the_open_requests_of_the_previous_summary(self):
+        self.summary_with("SESSION-SUMMARY-20260101-000000-a.md",
+                          '## Requests not done yet\n- "pro rata" (08:15): not started\n  - asked twice\n- "tax column"\n')
+        out = self.run_py("bin/save-clear", ["dir", "--project", "my-proj"]).stdout
+        self.assertIn("open requests in previous_snapshot (2;", out)
+        self.assertIn('- "pro rata" (08:15): not started - asked twice\n- "tax column"\n', out)
+        self.assertNotIn("other bullet", out)
+        self.assertNotIn("open requests", self.run_py("bin/save-clear", ["dir", "--project", "new-one"]).stdout)
+
+    def test_arm_resume_checks_the_list_of_open_requests(self):
+        two = '## Requests not done yet\n- "pro rata"\n- "tax column"\n'
+        old = self.summary_with("SESSION-SUMMARY-20260101-000000-a.md", two)
+        cases = (("", old, "has no \"## Requests not done yet\" section"),
+                 ("## Requests not done yet\nnone\n", old, "listed 2 open request(s), this one lists 0"),
+                 ('## Requests not done yet\n- "tax column"\n', os.path.basename(old), '- "pro rata"'),
+                 (two, old, None), ("## Requests not done yet\nnone\n", "null", None),
+                 ("## Requests not done yet (none)\n", "/gone/SESSION-SUMMARY-x.md", None))
+        for body, previous, want in cases:
+            new = self.summary_with("SESSION-SUMMARY-20260102-000000-b.md", body, previous)
+            r = self.run_py("bin/save-clear", ["arm-resume", new], CLAUDE_CODE_SESSION_ID=SID_A)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("auto-resume armed", r.stdout)
+            if want:
+                self.assertIn("check: ", r.stdout)
+                self.assertIn(want, r.stdout)
+            else:
+                self.assertNotIn("check: ", r.stdout, body)
+
+    def test_skill_template_has_open_requests(self):
+        with open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md"), encoding="utf8") as f:
+            self.assertIn("\n   ## Requests not done yet (REQUIRED", f.read())
+
     def test_skill_template_has_standing_rules_and_transcript(self):
         s = open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md")).read()
         self.assertIn("## Standing rules of this session", s)
@@ -2706,6 +2746,13 @@ class Subagents(Base):
             self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))
             ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertEqual("each result arrives in THIS conversation as a task notification" in ctx, named, body)
+
+    def test_resume_names_open_requests_only_if_listed(self):
+        for body, named in (("## Requests not done yet\nnone\n", False), ("", False),
+                            ('## Requests not done yet\n- "pro rata in the calculator" (30/12 08:15): not started\n', True)):
+            self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))
+            ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertEqual("The user asked for things that are not done yet" in ctx, named, body)
 
     def ctx_for(self, body):
         self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))

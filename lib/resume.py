@@ -9,7 +9,7 @@ import os
 import re
 import time
 
-from common import (BIN, app_host, RESUME_FLAG, RESUME_LOCK, ANSWERS_SECTION, RUNNING_SECTION, STOPPED_SECTION, ensure_state, language, locked, log, now_ms,
+from common import (BIN, app_host, RESUME_FLAG, RESUME_LOCK, ANSWERS_SECTION, REQUESTS_SECTION, RUNNING_SECTION, STOPPED_SECTION, ensure_state, language, locked, log, now_ms,
                     read_json, write_json)
 
 MAX_AGE_MS = 7 * 24 * 3600 * 1000  # older entries are dropped undelivered
@@ -261,6 +261,64 @@ def after_save(summary):
     return _lists_items(summary, AFTER_RE, AFTER_SECTION)
 
 
+REQUESTS_RE = re.compile(r"^" + re.escape(REQUESTS_SECTION) + r"\b[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.M | re.S | re.I)
+ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
+
+
+def open_requests(summary):
+    """The items of the snapshot's "Requests not done yet" section, one string each (a wrapped or indented
+    line belongs to the item above it). [] = the section says "none"; None = there is no such section."""
+    m = REQUESTS_RE.search(summary if summary.endswith("\n") else summary + "\n")
+    if not m:
+        return None
+    items = []
+    for ln in m.group(1).splitlines():
+        top = ITEM_RE.match(ln)
+        if top:
+            items.append(top.group(1).strip())
+        elif ln.strip() and items:
+            items[-1] += " " + ln.strip()
+        elif ln.strip():
+            items.append(ln.strip())
+    return [i for i in items if i.strip(" -*.").lower() not in NONE_WORDS]
+
+
+def requests_of(path):
+    """open_requests of a snapshot file; None when it cannot be read or has no such section."""
+    try:
+        with open(path, encoding="utf8") as f:
+            return open_requests(f.read())
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+PREVIOUS_RE = re.compile(r"^previous_snapshot:[ \t]*(\S.*?)[ \t]*$", re.M)
+
+
+def requests_check(snapshot):
+    """What to tell Claude after the save when the list of open requests looks incomplete ("" = fine).
+    Only a reminder: it never stops the save."""
+    try:
+        with open(snapshot, encoding="utf8") as f:
+            text = f.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    now = open_requests(text)
+    if now is None:
+        return (f'check: the snapshot has no "{REQUESTS_SECTION}" section (this heading in English, exactly). Add it '
+                'now: every request of the user that is not finished, in their own words, or "none".')
+    prev = PREVIOUS_RE.search(text.split("\n---", 1)[0])
+    path = os.path.expanduser(prev.group(1).strip("\"'")) if prev else ""
+    if path and not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(snapshot)), path)
+    before = requests_of(path) if path else None
+    if before and len(now) < len(before):
+        return (f"check: the earlier summary listed {len(before)} open request(s), this one lists {len(now)}. Each one "
+                "that left must be done (with the proof in the snapshot) or cancelled by the user; put back any "
+                "other. Earlier list:\n" + "\n".join(f"- {i}" for i in before))
+    return ""
+
+
 URL_RE = re.compile(r"^summary_url:\s*(https://\S+)\s*$", re.M)
 
 
@@ -316,6 +374,11 @@ def resume_text(snapshot_path, extra="", session_id="", cut_off=()):
                   "save. The /clear wiped those answers from the screen: if it does, show each message with its "
                   "answer right at the start of your first reply, before the rest of the summary, and say they were "
                   "erased by the /clear. Ignore subagent lines for this.", ""]
+    if open_requests(summary):
+        lines += [f'The user asked for things that are not done yet (section "{REQUESTS_SECTION[3:]}" below). Name '
+                  "each one in a few words in your summary. Keep the list for the whole session: an item leaves it "
+                  "only when it is done and checked, or when the user cancels it. The list is a reminder, not a "
+                  "new go-ahead: the standing rules and any approval an item still needs apply.", ""]
     if stopped_tasks(summary):
         lines += [f'The previous session stopped background tasks before the /clear (section "{STOPPED_SECTION[3:]}" '
                   "below). Name them in your summary, and say which ones need to be started again.", ""]

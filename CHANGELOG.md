@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.29.0 (2026-12-30)
+
+- New: the summary keeps a list of what you asked for and is not done yet (`## Requests not done yet`), in your own words. It is carried from summary to summary: an item leaves only when it is done, with proof, or when you cancel it. Before, a request could be read, written down and then lost at the next clear (30/12: asked at 08:15, forgotten, asked again at 17:43).
+- `save-clear dir --project` prints the open requests of the previous summary, `arm-resume` prints a `check:` line when the section is missing or the list got shorter, and the resume tells Claude to name each open request. All three are reminders: none stops the save or the clear.
+
 ## 0.28.10 (2026-12-24)
 
 - Change (desktop app): save-clear no longer turns Remote Control off to clear a session. Turning it back on now opens a confirmation dialog on the computer, so with nobody there it stayed off. `request` queues the resume, prints `RC-ON`, and the session calls `clear_session` with Remote Control on; if the app refuses, Remote Control stays on and the reply is "You can /clear now." `RC-OFF-SELF` and `RC-KEEP` are gone: with nothing to turn back on, a relay that is not listening is handled like any other session. Requests queued by an older version still get Remote Control turned back on. That the app accepts this comes from reading its code (19.39161.7); not tried live.

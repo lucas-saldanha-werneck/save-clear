@@ -424,6 +424,9 @@ RUNNING_SECTION = "## Running subagents"
 # Snapshot section with the user's messages sent DURING the save and the answers given: the /clear wipes
 # those answers from the screen, so the new session shows them first.
 ANSWERS_SECTION = "## Answers given during the save"
+# Snapshot section with everything the user asked for that is not finished. It is carried from summary to
+# summary: an item leaves only when it is done or the user cancelled it.
+REQUESTS_SECTION = "## Requests not done yet"
 
 
 def stop_tasks_instruction(when, snapshot=""):
