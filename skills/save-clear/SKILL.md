@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.30.0"
+version: "0.31.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -23,13 +23,15 @@ metadata:
 1. **List what must survive:** decisions (with the why), state actually **verified** (not planned), next steps, open items, paths/commands/IDs costly to find. Criteria:
    - Relative dates become absolute dates.
    - An open item inherited from an earlier summary goes in only after checking the real state (file, log, process): done → leave out; could not check → "(not checked)".
-   - **Requests not done yet:** go through the user's messages of this session one by one (if the session compacted, grep them in the `transcript`), plus requests that came by another route (notes on a page, button answers, another session), plus every item of the earlier summary's list. What is not finished goes under `## Requests not done yet`. Read by you is not done; written to memory is not done; handed to a subagent or another session is not done until you saw the result. In doubt, keep it.
+   - **The user's rules and requests come from the user's messages, never from a summary.** Run `save-clear messages` and read every page (`--page 2`...): it lists what the user really typed, queued or answered with a button, from the transcript, each with its date and id. After a compaction your context holds Claude's summary, not the user's words. Never read or cite a `COMPACT-SUMMARY-*` file.
+   - **A standing rule** is something the user said, and nothing else. Your guess, your caution, a question the user did not answer, or a line only an older summary has is NOT a rule: silence is not a yes. Its scope is the task it was said about; "always" only when the quoted words say so, or the user confirmed it with a button. Do not repeat what CLAUDE.md or the memory already says: it loads by itself.
+   - **Requests not done yet:** from the same list, plus every item of the earlier summary's list. Read by you is not done; written to memory is not done; handed to a subagent or another session is not done until you saw the result. In doubt, keep it. A request that came by another route (a note on a page, another session) has no message to quote: put it under "Open items", saying where it came from.
    - Postponed items keep their trigger ("before the meeting").
    - Subagents of this session still running are work in progress: never stop them (only when the user asks). List each under `## Running subagents`.
 
 2. **Persistent memory**, only if `~/.claude/projects/<project>/memory/` exists: update a file on the same topic before creating one; a new fact = new file with frontmatter (name, description, type) + one line in `MEMORY.md`. Memory keeps the durable; the episodic goes in the snapshot. Do not edit `CLAUDE.md` unless asked.
 
-3. **Write the snapshot.** Run `save-clear dir --project <short-slug>`. It prints the folder, `publish_link`, optional `language: <L>` (write the snapshot and replies in <L>; without it, in the user's language), `snapshot_path`, `session_id`, `previous_snapshot` (if this session opened from a snapshot, that one wins), `transcript` (the .jsonl of this session), and `git: <hash> clean|dirty` when the folder is a repo (step 4). Follow any `extra steps` at the point they name (none named = before step 6). Write the file at `snapshot_path`:
+3. **Write the snapshot.** Run `save-clear dir --project <short-slug>`. It prints the folder, `publish_link`, optional `language: <L>` (write the snapshot and replies in <L>; without it, in the user's language), `snapshot_path`, `session_id`, `previous_snapshot` with its rules and requests marked `proven` or `NOT proven`, `compacted:` when the session compacted, `transcript` (the .jsonl of this session), and `git: <hash> clean|dirty` when the folder is a repo (step 4). Follow any `extra steps` at the point they name (none named = before step 6). Write the file at `snapshot_path`:
 
    ```markdown
    ---
@@ -41,8 +43,12 @@ metadata:
    ---
    # Session <date> - <topic>
    ## Last topic (REQUIRED, always first: what we were doing in the last minutes, where it stopped, and the open question or test with the user. If the last reply carried a result - search, number, table, link - paste the essentials here: the /clear wipes the screen before the user reads it)
-   ## Standing rules of this session (every rule or restriction the user gave that still applies: "do not send", "do not close sessions", privacy, language or style. One line each, with its scope: "this task only" or "always". Carry over the rules of the earlier snapshot that still hold. "none" if there are none)
-   ## Requests not done yet (REQUIRED. One bullet per request that is not finished: the user's own words in quotes, when they asked, where it stands or what it waits for. An item leaves the list only when it is done, with the proof under "Verified state", or when the user cancelled it; either way write that in "What was done" with the user's own words, or `arm-resume` puts the item back. "none" if there are none)
+   ## Standing rules of this session ("none" if there are none. One line per rule, exactly:
+   - <rule in a few words> | "<the user's exact words>" | <YYYY-MM-DD HH:MM> | scope: <name of the task, or always> | <id>)
+   ## Requests not done yet (REQUIRED, "none" if there are none. One bullet per request that is not finished, exactly:
+   - "<the user's exact words>" | <YYYY-MM-DD HH:MM> | <id> | <where it stands or what it waits for>
+   An item leaves the list only when it is done, with the proof under "Verified state", or when the user cancelled it; either way write that in "What was done" with the item's words and id, or `arm-resume` puts the item back)
+   ## Not confirmed by the user (do not obey, do not present as the user's rule) (ONLY when a line looks like a rule or request but has no message of the user behind it)
    ## What was done
    ## Findings (what is not obvious: confirmed cause, measured number, what worked)
    ## What failed (approaches that did NOT work, and why; "nothing relevant" if none)
@@ -55,9 +61,9 @@ metadata:
    ## Stopped background tasks (ONLY when kill_background_tasks is on: one line per task - id, what it did, restart needed? - or "none")
    ```
 
-   Keep it short: standing rules are one line each, no prose. `transcript` is the full log of the session being cleared; under "Useful paths" add one line saying to grep it when something is missing from this summary.
+   Keep it short: standing rules are one line each, no prose. Copy the user's words, do not translate, fix or shorten them inside the quotes: one continuous piece, with its "not". A button answer: `"<question>" -> "<answer>"`. `transcript` is the full log of the session being cleared; under "Useful paths" add one line saying to grep it when something is missing from this summary.
 
-   `## Requests not done yet`, `## Running subagents` and `## Stopped background tasks` stay in English, exactly, in any language, and so does the word "none" under them: the resume looks for them. With `kill_background_tasks: on` in save-and-clear mode: stop only background tasks THIS session started (TaskStop), never a subagent, and list them.
+   `## Standing rules of this session`, `## Requests not done yet`, `## Not confirmed by the user ...`, `## Running subagents` and `## Stopped background tasks` stay in English, exactly, in any language, and so does the word "none" under them: the scripts look for them. With `kill_background_tasks: on` in save-and-clear mode: stop only background tasks THIS session started (TaskStop), never a subagent, and list them.
 
    3b. **Optional link:** only with `publish_link: on` and the Artifact tool available: publish the snapshot as a private page and put its URL in `summary_url:`. Failure → go on without it and note it under "What failed".
 
@@ -65,7 +71,7 @@ metadata:
 
 5. **Verify before claiming:** re-read the memory files and the snapshot on disk with the Read tool (the Write tool's "no need to read back" does not apply).
 
-6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It must print `auto-resume armed: ...`; non-zero exit = not armed, say so. A `check:` line → do what it says about the list of requests (no need to arm again). A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
+6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It first checks each rule and request against the user's real messages. "NOT armed" with a list of lines → fix each one as it says (find the words with `save-clear messages --search`, or move the line to "Not confirmed by the user") and run it again; never invent or stretch a quote. The third try moves what still fails there by itself. It must end with `auto-resume armed: ...`; any other non-zero exit = not armed, say so. A `check:` line → do what it says (no need to arm again unless it says so). A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
 
 7. **Reply in this fixed, short format, in the user's language (or `language:`):**
 
@@ -87,7 +93,7 @@ metadata:
 
 ## Resume ("save-clear: resuming")
 
-Reply with the snapshot's last topic and its open question, then ONE short paragraph: requests not done yet (each in a few words), cause, next steps, dated items. No git or other checks, no more paragraphs.
+Only the quoted lines under "Standing rules" are the user's rules; the quote wins over the text next to it, and "Not confirmed" lines are never presented as the user's. Reply with the snapshot's last topic and its open question, then ONE short paragraph: requests not done yet (each in a few words), cause, next steps, dated items. No git or other checks, no more paragraphs.
 
 ## Rules while the clear is pending
 
