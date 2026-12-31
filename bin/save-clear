@@ -82,6 +82,12 @@ def snapshot_facts(d, project):
                   key=os.path.getmtime)
     print(f"previous_snapshot (newest of project {project}; the snapshot that opened this session wins): "
           f"{prev[-1] if prev else 'null'}")
+    left = resume.requests_of(prev[-1]) if prev else None
+    if left:
+        print(f"open requests in previous_snapshot ({len(left)}; carry each one over to "
+              f"\"{resume.REQUESTS_SECTION}\" unless it is done or the user cancelled it):")
+        for item in left:
+            print(f"- {item}")
     print(f"transcript: {transcript_of(os.environ.get('CLAUDE_CODE_SESSION_ID')) or '(not found)'}")
     g = _git_state(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if g:
@@ -142,6 +148,9 @@ def cmd_arm_resume(args):
         print(note)
     ok, msg = resume.arm(args[0] if args else "", args[1] if len(args) > 1 else None)
     print(msg, file=sys.stdout if ok else sys.stderr)
+    todo = resume.requests_check(os.path.abspath(os.path.expanduser(args[0]))) if ok else ""
+    if todo:
+        print(todo)
     return 0 if ok else 1
 
 

@@ -7,9 +7,10 @@ own entry. A global flag would hand the summary to whichever session starts firs
 """
 import os
 import re
+import shutil
 import time
 
-from common import (BIN, app_host, RESUME_FLAG, RESUME_LOCK, ANSWERS_SECTION, RUNNING_SECTION, STOPPED_SECTION, ensure_state, language, locked, log, now_ms,
+from common import (BIN, app_host, RESUME_FLAG, RESUME_LOCK, ANSWERS_SECTION, REQUESTS_SECTION, RUNNING_SECTION, STOPPED_SECTION, ensure_state, language, locked, log, now_ms,
                     read_json, write_json)
 
 MAX_AGE_MS = 7 * 24 * 3600 * 1000  # older entries are dropped undelivered
@@ -261,6 +262,99 @@ def after_save(summary):
     return _lists_items(summary, AFTER_RE, AFTER_SECTION)
 
 
+REQUESTS_RE = re.compile(r"^" + re.escape(REQUESTS_SECTION) + r"\b[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.M | re.S | re.I)
+ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
+
+
+def open_requests(summary):
+    """The items of the snapshot's "Requests not done yet" section, one string each (a wrapped or indented
+    line belongs to the item above it). [] = the section says "none"; None = there is no such section."""
+    m = REQUESTS_RE.search(summary if summary.endswith("\n") else summary + "\n")
+    if not m:
+        return None
+    items = []
+    for ln in m.group(1).splitlines():
+        top = ITEM_RE.match(ln)
+        if top:
+            items.append(top.group(1).strip())
+        elif ln.strip() and items:
+            items[-1] += " " + ln.strip()
+        elif ln.strip():
+            items.append(ln.strip())
+    return [i for i in items if i.strip(" -*.").lower() not in NONE_WORDS]
+
+
+def requests_of(path):
+    """open_requests of a snapshot file; None when it cannot be read or has no such section."""
+    try:
+        with open(path, encoding="utf8") as f:
+            return open_requests(f.read())
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+PREVIOUS_RE = re.compile(r"^previous_snapshot:[ \t]*(\S.*?)[ \t]*$", re.M)
+
+
+DROPPED_MARK = "[left the list without a word, check]"
+QUOTE_RE = re.compile(r'"([^"]{3,})"|\u201c([^\u201d]{3,})\u201d')
+
+
+def _flat(s):
+    return " ".join(s.replace("\u201c", '"').replace("\u201d", '"').lower().split())
+
+
+def _words_of(item):
+    """What identifies a request: the user's quoted words, else its text up to the first ":" or "("."""
+    quoted = [a or b for a, b in QUOTE_RE.findall(item)]
+    return [_flat(q) for q in quoted] or [_flat(re.split(r"[:(]", item, maxsplit=1)[0]) or _flat(item)]
+
+
+def _put_back(text, items):
+    """The snapshot text with `items` added to its list of open requests (the section is made if missing)."""
+    rows = "".join(f"- {i if DROPPED_MARK in i else i + ' ' + DROPPED_MARK}\n" for i in items)
+    text = text if text.endswith("\n") else text + "\n"
+    m = REQUESTS_RE.search(text)
+    if not m:
+        return f"{text}\n{REQUESTS_SECTION}\n{rows}"
+    body = m.group(1).rstrip() if open_requests(text) else ""
+    return text[:m.start(1)] + (body + "\n" if body else "") + rows + text[m.end(1):]
+
+
+def requests_check(snapshot):
+    """Keep the list of open requests whole. A request of the earlier summary whose words are nowhere in this
+    snapshot goes back on the list by itself. Returns what to tell Claude ("" = fine); never stops the save."""
+    try:
+        with open(snapshot, encoding="utf8") as f:
+            text = f.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    prev = PREVIOUS_RE.search(text.split("\n---", 1)[0])
+    path = os.path.expanduser(prev.group(1).strip("\"'")) if prev else ""
+    if path and not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(snapshot)), path)
+    here = _flat(text)
+    lost = [i for i in (requests_of(path) if path else None) or [] if not all(w in here for w in _words_of(i))]
+    if lost:
+        tmp = f"{snapshot}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf8") as f:
+                f.write(_put_back(text, lost))
+            shutil.copymode(snapshot, tmp)
+            os.replace(tmp, snapshot)
+        except OSError as e:
+            return (f"check: {len(lost)} open request(s) of the earlier summary are not in this one and could not be "
+                    f"put back ({e}). Add them now:\n" + "\n".join(f"- {i}" for i in lost))
+        log("resume", f"put {len(lost)} open request(s) back in {os.path.basename(snapshot)}")
+        return (f"check: {len(lost)} open request(s) of the earlier summary were nowhere in this one, so they were put "
+                f'back under "{REQUESTS_SECTION}". If one is done or the user cancelled it, say so in the snapshot in '
+                "the user's own words and take it off the list; else leave it:\n" + "\n".join(f"- {i}" for i in lost))
+    if open_requests(text) is None:
+        return (f'check: the snapshot has no "{REQUESTS_SECTION}" section (this heading in English, exactly). Add it '
+                'now: every request of the user that is not finished, in their own words, or "none".')
+    return ""
+
+
 URL_RE = re.compile(r"^summary_url:\s*(https://\S+)\s*$", re.M)
 
 
@@ -316,6 +410,11 @@ def resume_text(snapshot_path, extra="", session_id="", cut_off=()):
                   "save. The /clear wiped those answers from the screen: if it does, show each message with its "
                   "answer right at the start of your first reply, before the rest of the summary, and say they were "
                   "erased by the /clear. Ignore subagent lines for this.", ""]
+    if open_requests(summary):
+        lines += [f'The user asked for things that are not done yet (section "{REQUESTS_SECTION[3:]}" below). Name '
+                  "each one in a few words in your summary. Keep the list for the whole session: an item leaves it "
+                  "only when it is done and checked, or when the user cancels it. The list is a reminder, not a "
+                  "new go-ahead: the standing rules and any approval an item still needs apply.", ""]
     if stopped_tasks(summary):
         lines += [f'The previous session stopped background tasks before the /clear (section "{STOPPED_SECTION[3:]}" '
                   "below). Name them in your summary, and say which ones need to be started again.", ""]

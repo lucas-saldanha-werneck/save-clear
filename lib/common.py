@@ -424,6 +424,9 @@ RUNNING_SECTION = "## Running subagents"
 # Snapshot section with the user's messages sent DURING the save and the answers given: the /clear wipes
 # those answers from the screen, so the new session shows them first.
 ANSWERS_SECTION = "## Answers given during the save"
+# Snapshot section with everything the user asked for that is not finished. It is carried from summary to
+# summary: an item leaves only when it is done or the user cancelled it.
+REQUESTS_SECTION = "## Requests not done yet"
 
 
 def stop_tasks_instruction(when, snapshot=""):
@@ -1281,7 +1284,7 @@ def user_messages_since(transcript, since_ms):
         txt = ""
         att = d.get("attachment") or {}
         if d.get("type") == "attachment" and att.get("type") == "queued_command":
-            txt = att.get("prompt", "")
+            txt = _text_of(att.get("prompt"))  # a list of blocks when the message has an image
         elif d.get("type") == "queue-operation" and d.get("operation") == "enqueue":
             c = d.get("content")
             txt = c if isinstance(c, str) and c.strip() not in cancelled else ""
@@ -1394,7 +1397,7 @@ def reply_chars(transcript, since_ms=0):
         txt = ""
         att = d.get("attachment") or {}
         if kind == "attachment" and isinstance(att, dict) and att.get("type") == "queued_command":
-            txt = att.get("prompt", "")
+            txt = _text_of(att.get("prompt"))  # a list of blocks when the message has an image
         elif kind == "user":
             c = (d.get("message") or {}).get("content")
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):

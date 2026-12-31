@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       case:
-        description: "Case name glob (empty = all 20 cases, 1 run each)"
+        description: "Case name glob (empty = all 21 cases, 1 run each)"
         default: ""
 permissions:
   contents: read

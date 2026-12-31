@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.28.5"
+version: "0.29.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -23,6 +23,7 @@ metadata:
 1. **List what must survive:** decisions (with the why), state actually **verified** (not planned), next steps, open items, paths/commands/IDs costly to find. Criteria:
    - Relative dates become absolute dates.
    - An open item inherited from an earlier summary goes in only after checking the real state (file, log, process): done → leave out; could not check → "(not checked)".
+   - **Requests not done yet:** go through the user's messages of this session one by one (if the session compacted, grep them in the `transcript`), plus requests that came by another route (notes on a page, button answers, another session), plus every item of the earlier summary's list. What is not finished goes under `## Requests not done yet`. Read by you is not done; written to memory is not done; handed to a subagent or another session is not done until you saw the result. In doubt, keep it.
    - Postponed items keep their trigger ("before the meeting").
    - Subagents of this session still running are work in progress: never stop them (only when the user asks). List each under `## Running subagents`.
 
@@ -41,6 +42,7 @@ metadata:
    # Session <date> - <topic>
    ## Last topic (REQUIRED, always first: what we were doing in the last minutes, where it stopped, and the open question or test with the user. If the last reply carried a result - search, number, table, link - paste the essentials here: the /clear wipes the screen before the user reads it)
    ## Standing rules of this session (every rule or restriction the user gave that still applies: "do not send", "do not close sessions", privacy, language or style. One line each, with its scope: "this task only" or "always". Carry over the rules of the earlier snapshot that still hold. "none" if there are none)
+   ## Requests not done yet (REQUIRED. One bullet per request that is not finished: the user's own words in quotes, when they asked, where it stands or what it waits for. An item leaves the list only when it is done, with the proof under "Verified state", or when the user cancelled it; either way write that in "What was done" with the user's own words, or `arm-resume` puts the item back. "none" if there are none)
    ## What was done
    ## Findings (what is not obvious: confirmed cause, measured number, what worked)
    ## What failed (approaches that did NOT work, and why; "nothing relevant" if none)
@@ -55,7 +57,7 @@ metadata:
 
    Keep it short: standing rules are one line each, no prose. `transcript` is the full log of the session being cleared; under "Useful paths" add one line saying to grep it when something is missing from this summary.
 
-   `## Running subagents` and `## Stopped background tasks` stay in English, exactly, in any language: the resume looks for them. With `kill_background_tasks: on` in save-and-clear mode: stop only background tasks THIS session started (TaskStop), never a subagent, and list them.
+   `## Requests not done yet`, `## Running subagents` and `## Stopped background tasks` stay in English, exactly, in any language, and so does the word "none" under them: the resume looks for them. With `kill_background_tasks: on` in save-and-clear mode: stop only background tasks THIS session started (TaskStop), never a subagent, and list them.
 
    3b. **Optional link:** only with `publish_link: on` and the Artifact tool available: publish the snapshot as a private page and put its URL in `summary_url:`. Failure → go on without it and note it under "What failed".
 
@@ -63,7 +65,7 @@ metadata:
 
 5. **Verify before claiming:** re-read the memory files and the snapshot on disk with the Read tool (the Write tool's "no need to read back" does not apply).
 
-6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It must print `auto-resume armed: ...`; non-zero exit = not armed, say so. A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
+6. **Arm the auto-resume:** `save-clear arm-resume "<snapshot path>"`. It must print `auto-resume armed: ...`; non-zero exit = not armed, say so. A `check:` line → do what it says about the list of requests (no need to arm again). A warning that the summary is NOT delivered automatically → tell the user to ask you to read the snapshot after the /clear. Skip this step if the user said they will NOT continue this topic.
 
 7. **Reply in this fixed, short format, in the user's language (or `language:`):**
 
@@ -84,7 +86,7 @@ metadata:
 
 ## Resume ("save-clear: resuming")
 
-Reply with the snapshot's last topic and its open question, then ONE short paragraph: cause, next steps, dated items. No git or other checks, no more paragraphs.
+Reply with the snapshot's last topic and its open question, then ONE short paragraph: requests not done yet (each in a few words), cause, next steps, dated items. No git or other checks, no more paragraphs.
 
 ## Rules while the clear is pending
 

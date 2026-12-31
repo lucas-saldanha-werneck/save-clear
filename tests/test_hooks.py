@@ -212,6 +212,59 @@ class Resume(Base):
         r = self.run_py("bin/save-clear", ["dir", "--project", "x"], CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CONFIG_DIR=cfg)
         self.assertIn("transcript: " + tp, r.stdout)
 
+    def summary_with(self, name, requests, previous="null"):
+        os.makedirs(self.snaps, exist_ok=True)
+        p = os.path.join(self.snaps, name)
+        with open(p, "w", encoding="utf8") as f:
+            f.write(f"---\nsession_id: x\nprevious_snapshot: {previous}\nproject: my-proj\n---\n# s\n## Last topic\nx\n"
+                    + requests + "## What was done\n- other bullet\n")
+        return p
+
+    def test_dir_project_prints_the_open_requests_of_the_previous_summary(self):
+        self.summary_with("SESSION-SUMMARY-20260101-000000-a.md",
+                          '## Requests not done yet\n- "pro rata" (08:15): not started\n  - asked twice\n- "tax column"\n')
+        out = self.run_py("bin/save-clear", ["dir", "--project", "my-proj"]).stdout
+        self.assertIn("open requests in previous_snapshot (2;", out)
+        self.assertIn('- "pro rata" (08:15): not started - asked twice\n- "tax column"\n', out)
+        self.assertNotIn("other bullet", out)
+        self.assertNotIn("open requests", self.run_py("bin/save-clear", ["dir", "--project", "new-one"]).stdout)
+
+    def test_arm_resume_puts_lost_requests_back(self):
+        two = '## Requests not done yet\n- "Pro rata" (08:15): not started\n- tax column: waits\n'
+        old = self.summary_with("SESSION-SUMMARY-20260101-000000-a.md", two)
+        none = "## Requests not done yet\nnone\n"
+        mark = "[left the list without a word, check]"
+        cases = (  # new section, extra text, previous, requests put back, text of the check line
+            ("", "", old, 2, "put back"), (none, "", old, 2, "put back"),
+            ('## Requests not done yet\n- "new one"\n- tax column: waits\n', "", os.path.basename(old), 1, "put back"),
+            (none, '- Done: "pro rata", tested. Tax column cancelled by the user.\n', old, 0, None),
+            (two, "", old, 0, None), (none, "", "null", 0, None), ("", "", "null", 0, "has no "),
+            ("## Requests not done yet (none)\n", "", "/gone/SESSION-SUMMARY-x.md", 0, None))
+        for n, (body, extra, previous, back, want) in enumerate(cases):
+            new = self.summary_with("SESSION-SUMMARY-20260102-000000-b.md", body, previous)
+            with open(new, "a", encoding="utf8") as f:
+                f.write(extra)
+            for again in (False, True):  # a second arm must change nothing
+                r = self.run_py("bin/save-clear", ["arm-resume", new], CLAUDE_CODE_SESSION_ID=SID_A)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("auto-resume armed", r.stdout)
+                with open(new, encoding="utf8") as f:
+                    text = f.read()
+                self.assertEqual(text.count(mark), back, (n, text))
+                self.assertIn("## What was done\n- other bullet\n", text, "the rest of the snapshot is kept")
+                self.assertEqual(text.count("## Requests not done yet"), 1 if body or back else 0)
+                if want and not (again and back):
+                    self.assertIn("check: ", r.stdout, n)
+                    self.assertIn(want, r.stdout, n)
+                else:
+                    self.assertNotIn("check: ", r.stdout, n)
+            if n == 2:
+                self.assertIn('- "new one"\n- tax column: waits\n- "Pro rata" (08:15): not started ' + mark + "\n", text)
+
+    def test_skill_template_has_open_requests(self):
+        with open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md"), encoding="utf8") as f:
+            self.assertIn("\n   ## Requests not done yet (REQUIRED", f.read())
+
     def test_skill_template_has_standing_rules_and_transcript(self):
         s = open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md")).read()
         self.assertIn("## Standing rules of this session", s)
@@ -2142,6 +2195,18 @@ class UserConfig(Base):
         out = self.py("print(json.dumps(common.user_messages_since(ARGS[0], 0)))", tp)
         self.assertEqual(json.loads(out), ["[image]", "<3 thanks"])
 
+    def test_queued_message_made_of_blocks_does_not_crash(self):
+        tp = os.path.join(self.t, "t.jsonl")
+        prompt = [{"type": "text", "text": "look at this"}, {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]
+        with open(tp, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "assistant", "timestamp": iso(5),
+                                "message": {"content": [{"type": "text", "text": "x" * 900}]}}) + "\n")
+            f.write(json.dumps({"type": "attachment", "timestamp": iso(6),
+                                "attachment": {"type": "queued_command", "prompt": prompt}}) + "\n")
+        out = self.py("print(json.dumps(common.user_messages_since(ARGS[0], 0)))", tp)
+        self.assertEqual(json.loads(out), ["look at this"])
+        self.assertEqual(self.py("print(common.reply_chars(ARGS[0]))", tp), "0", "it starts a new turn")
+
     def test_short_custom_resume_message_does_not_hide_the_users_own_words(self):
         self.config(resume_message="go on")
         tp = os.path.join(self.t, "t.jsonl")
@@ -2706,6 +2771,13 @@ class Subagents(Base):
             self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))
             ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
             self.assertEqual("each result arrives in THIS conversation as a task notification" in ctx, named, body)
+
+    def test_resume_names_open_requests_only_if_listed(self):
+        for body, named in (("## Requests not done yet\nnone\n", False), ("", False),
+                            ('## Requests not done yet\n- "pro rata in the calculator" (30/12 08:15): not started\n', True)):
+            self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))
+            ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertEqual("The user asked for things that are not done yet" in ctx, named, body)
 
     def ctx_for(self, body):
         self.arm(self.snapshot("# Session\n## Last topic\nx\n" + body))

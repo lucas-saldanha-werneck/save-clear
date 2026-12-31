@@ -62,6 +62,8 @@ project: billing
 CSV export works; the open question is whether totals include tax.
 ## Standing rules of this session
 - Do not send anything to the client (this task only)
+## Requests not done yet
+- "add the tax column too" (2026-11-08 09:40): not started, waits for the answer on totals
 ## What was done
 ...
 
