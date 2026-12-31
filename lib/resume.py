@@ -7,6 +7,7 @@ own entry. A global flag would hand the summary to whichever session starts firs
 """
 import os
 import re
+import shutil
 import time
 
 from common import (BIN, app_host, RESUME_FLAG, RESUME_LOCK, ANSWERS_SECTION, REQUESTS_SECTION, RUNNING_SECTION, STOPPED_SECTION, ensure_state, language, locked, log, now_ms,
@@ -295,27 +296,62 @@ def requests_of(path):
 PREVIOUS_RE = re.compile(r"^previous_snapshot:[ \t]*(\S.*?)[ \t]*$", re.M)
 
 
+DROPPED_MARK = "[left the list without a word, check]"
+QUOTE_RE = re.compile(r'"([^"]{3,})"|\u201c([^\u201d]{3,})\u201d')
+
+
+def _flat(s):
+    return " ".join(s.replace("\u201c", '"').replace("\u201d", '"').lower().split())
+
+
+def _words_of(item):
+    """What identifies a request: the user's quoted words, else its text up to the first ":" or "("."""
+    quoted = [a or b for a, b in QUOTE_RE.findall(item)]
+    return [_flat(q) for q in quoted] or [_flat(re.split(r"[:(]", item, maxsplit=1)[0]) or _flat(item)]
+
+
+def _put_back(text, items):
+    """The snapshot text with `items` added to its list of open requests (the section is made if missing)."""
+    rows = "".join(f"- {i if DROPPED_MARK in i else i + ' ' + DROPPED_MARK}\n" for i in items)
+    text = text if text.endswith("\n") else text + "\n"
+    m = REQUESTS_RE.search(text)
+    if not m:
+        return f"{text}\n{REQUESTS_SECTION}\n{rows}"
+    body = m.group(1).rstrip() if open_requests(text) else ""
+    return text[:m.start(1)] + (body + "\n" if body else "") + rows + text[m.end(1):]
+
+
 def requests_check(snapshot):
-    """What to tell Claude after the save when the list of open requests looks incomplete ("" = fine).
-    Only a reminder: it never stops the save."""
+    """Keep the list of open requests whole. A request of the earlier summary whose words are nowhere in this
+    snapshot goes back on the list by itself. Returns what to tell Claude ("" = fine); never stops the save."""
     try:
         with open(snapshot, encoding="utf8") as f:
             text = f.read()
     except (OSError, TypeError, ValueError):
         return ""
-    now = open_requests(text)
-    if now is None:
-        return (f'check: the snapshot has no "{REQUESTS_SECTION}" section (this heading in English, exactly). Add it '
-                'now: every request of the user that is not finished, in their own words, or "none".')
     prev = PREVIOUS_RE.search(text.split("\n---", 1)[0])
     path = os.path.expanduser(prev.group(1).strip("\"'")) if prev else ""
     if path and not os.path.isabs(path):
         path = os.path.join(os.path.dirname(os.path.abspath(snapshot)), path)
-    before = requests_of(path) if path else None
-    if before and len(now) < len(before):
-        return (f"check: the earlier summary listed {len(before)} open request(s), this one lists {len(now)}. Each one "
-                "that left must be done (with the proof in the snapshot) or cancelled by the user; put back any "
-                "other. Earlier list:\n" + "\n".join(f"- {i}" for i in before))
+    here = _flat(text)
+    lost = [i for i in (requests_of(path) if path else None) or [] if not all(w in here for w in _words_of(i))]
+    if lost:
+        tmp = f"{snapshot}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf8") as f:
+                f.write(_put_back(text, lost))
+            shutil.copymode(snapshot, tmp)
+            os.replace(tmp, snapshot)
+        except OSError as e:
+            return (f"check: {len(lost)} open request(s) of the earlier summary are not in this one and could not be "
+                    f"put back ({e}). Add them now:\n" + "\n".join(f"- {i}" for i in lost))
+        log("resume", f"put {len(lost)} open request(s) back in {os.path.basename(snapshot)}")
+        return (f"check: {len(lost)} open request(s) of the earlier summary were nowhere in this one, so they were put "
+                f'back under "{REQUESTS_SECTION}". If one is done or the user cancelled it, say so in the snapshot in '
+                "the user's own words and take it off the list; else leave it:\n" + "\n".join(f"- {i}" for i in lost))
+    if open_requests(text) is None:
+        return (f'check: the snapshot has no "{REQUESTS_SECTION}" section (this heading in English, exactly). Add it '
+                'now: every request of the user that is not finished, in their own words, or "none".')
     return ""
 
 

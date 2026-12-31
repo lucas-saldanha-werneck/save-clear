@@ -229,24 +229,37 @@ class Resume(Base):
         self.assertNotIn("other bullet", out)
         self.assertNotIn("open requests", self.run_py("bin/save-clear", ["dir", "--project", "new-one"]).stdout)
 
-    def test_arm_resume_checks_the_list_of_open_requests(self):
-        two = '## Requests not done yet\n- "pro rata"\n- "tax column"\n'
+    def test_arm_resume_puts_lost_requests_back(self):
+        two = '## Requests not done yet\n- "Pro rata" (08:15): not started\n- tax column: waits\n'
         old = self.summary_with("SESSION-SUMMARY-20260101-000000-a.md", two)
-        cases = (("", old, "has no \"## Requests not done yet\" section"),
-                 ("## Requests not done yet\nnone\n", old, "listed 2 open request(s), this one lists 0"),
-                 ('## Requests not done yet\n- "tax column"\n', os.path.basename(old), '- "pro rata"'),
-                 (two, old, None), ("## Requests not done yet\nnone\n", "null", None),
-                 ("## Requests not done yet (none)\n", "/gone/SESSION-SUMMARY-x.md", None))
-        for body, previous, want in cases:
+        none = "## Requests not done yet\nnone\n"
+        mark = "[left the list without a word, check]"
+        cases = (  # new section, extra text, previous, requests put back, text of the check line
+            ("", "", old, 2, "put back"), (none, "", old, 2, "put back"),
+            ('## Requests not done yet\n- "new one"\n- tax column: waits\n', "", os.path.basename(old), 1, "put back"),
+            (none, '- Done: "pro rata", tested. Tax column cancelled by the user.\n', old, 0, None),
+            (two, "", old, 0, None), (none, "", "null", 0, None), ("", "", "null", 0, "has no "),
+            ("## Requests not done yet (none)\n", "", "/gone/SESSION-SUMMARY-x.md", 0, None))
+        for n, (body, extra, previous, back, want) in enumerate(cases):
             new = self.summary_with("SESSION-SUMMARY-20260102-000000-b.md", body, previous)
-            r = self.run_py("bin/save-clear", ["arm-resume", new], CLAUDE_CODE_SESSION_ID=SID_A)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("auto-resume armed", r.stdout)
-            if want:
-                self.assertIn("check: ", r.stdout)
-                self.assertIn(want, r.stdout)
-            else:
-                self.assertNotIn("check: ", r.stdout, body)
+            with open(new, "a", encoding="utf8") as f:
+                f.write(extra)
+            for again in (False, True):  # a second arm must change nothing
+                r = self.run_py("bin/save-clear", ["arm-resume", new], CLAUDE_CODE_SESSION_ID=SID_A)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("auto-resume armed", r.stdout)
+                with open(new, encoding="utf8") as f:
+                    text = f.read()
+                self.assertEqual(text.count(mark), back, (n, text))
+                self.assertIn("## What was done\n- other bullet\n", text, "the rest of the snapshot is kept")
+                self.assertEqual(text.count("## Requests not done yet"), 1 if body or back else 0)
+                if want and not (again and back):
+                    self.assertIn("check: ", r.stdout, n)
+                    self.assertIn(want, r.stdout, n)
+                else:
+                    self.assertNotIn("check: ", r.stdout, n)
+            if n == 2:
+                self.assertIn('- "new one"\n- tax column: waits\n- "Pro rata" (08:15): not started ' + mark + "\n", text)
 
     def test_skill_template_has_open_requests(self):
         with open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md"), encoding="utf8") as f:
