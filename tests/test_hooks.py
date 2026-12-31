@@ -7,6 +7,7 @@ no real Claude session. Run: python3 tests/test_hooks.py -v
 import ast
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -224,42 +225,10 @@ class Resume(Base):
         self.summary_with("SESSION-SUMMARY-20260101-000000-a.md",
                           '## Requests not done yet\n- "pro rata" (08:15): not started\n  - asked twice\n- "tax column"\n')
         out = self.run_py("bin/save-clear", ["dir", "--project", "my-proj"]).stdout
-        self.assertIn("open requests in previous_snapshot (2;", out)
-        self.assertIn('- "pro rata" (08:15): not started - asked twice\n- "tax column"\n', out)
+        self.assertIn("open requests in previous_snapshot (3;", out)
+        self.assertIn('- NOT proven: "pro rata" (08:15): not started\n- NOT proven: asked twice\n- NOT proven: "tax column"\n', out)
         self.assertNotIn("other bullet", out)
         self.assertNotIn("open requests", self.run_py("bin/save-clear", ["dir", "--project", "new-one"]).stdout)
-
-    def test_arm_resume_puts_lost_requests_back(self):
-        two = '## Requests not done yet\n- "Pro rata" (08:15): not started\n- tax column: waits\n'
-        old = self.summary_with("SESSION-SUMMARY-20260101-000000-a.md", two)
-        none = "## Requests not done yet\nnone\n"
-        mark = "[left the list without a word, check]"
-        cases = (  # new section, extra text, previous, requests put back, text of the check line
-            ("", "", old, 2, "put back"), (none, "", old, 2, "put back"),
-            ('## Requests not done yet\n- "new one"\n- tax column: waits\n', "", os.path.basename(old), 1, "put back"),
-            (none, '- Done: "pro rata", tested. Tax column cancelled by the user.\n', old, 0, None),
-            (two, "", old, 0, None), (none, "", "null", 0, None), ("", "", "null", 0, "has no "),
-            ("## Requests not done yet (none)\n", "", "/gone/SESSION-SUMMARY-x.md", 0, None))
-        for n, (body, extra, previous, back, want) in enumerate(cases):
-            new = self.summary_with("SESSION-SUMMARY-20260102-000000-b.md", body, previous)
-            with open(new, "a", encoding="utf8") as f:
-                f.write(extra)
-            for again in (False, True):  # a second arm must change nothing
-                r = self.run_py("bin/save-clear", ["arm-resume", new], CLAUDE_CODE_SESSION_ID=SID_A)
-                self.assertEqual(r.returncode, 0, r.stderr)
-                self.assertIn("auto-resume armed", r.stdout)
-                with open(new, encoding="utf8") as f:
-                    text = f.read()
-                self.assertEqual(text.count(mark), back, (n, text))
-                self.assertIn("## What was done\n- other bullet\n", text, "the rest of the snapshot is kept")
-                self.assertEqual(text.count("## Requests not done yet"), 1 if body or back else 0)
-                if want and not (again and back):
-                    self.assertIn("check: ", r.stdout, n)
-                    self.assertIn(want, r.stdout, n)
-                else:
-                    self.assertNotIn("check: ", r.stdout, n)
-            if n == 2:
-                self.assertIn('- "new one"\n- tax column: waits\n- "Pro rata" (08:15): not started ' + mark + "\n", text)
 
     def test_skill_template_has_open_requests(self):
         with open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md"), encoding="utf8") as f:
@@ -269,6 +238,374 @@ class Resume(Base):
         s = open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md")).read()
         self.assertIn("## Standing rules of this session", s)
         self.assertIn("transcript: <transcript>", s)
+
+
+Q_ALWAYS = "Should the export always skip weekends?"
+
+
+class QuotedRules(Base):
+    """arm-resume accepts a rule or a request only with the user's words from the transcript. Made-up chats."""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg = os.path.join(self.t, "cfg")
+        os.makedirs(os.path.join(self.cfg, "projects", "p"))
+        os.makedirs(self.snaps, exist_ok=True)
+        self.n, self.day = 0, "2026-03-04"
+
+    def rec(self, **kw):
+        self.n += 1
+        return dict({"uuid": f"{self.n:08x}-0000-0000-0000-000000000000", "timestamp": f"{self.day}T12:{self.n % 60:02d}:00.000Z"}, **kw)
+
+    def typed(self, text, **kw):
+        return self.rec(type="user", message={"role": "user", "content": text}, **kw)
+
+    def queued(self, text, **kw):
+        return self.rec(type="attachment", attachment={"type": "queued_command", "prompt": text}, **kw)
+
+    def asked(self, question, answer, header="Export", as_text=False, labels=("Yes", "No"), error=False):
+        tid = f"toolu_{self.n}"
+        q = {"question": question, "header": header, "options": [{"label": x} for x in labels]}
+        text = f'Your questions have been answered: "{question}"="{answer}". You can now continue.'
+        res = self.rec(type="user", message={"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": text, **({"is_error": True} if error else {})}]})
+        if not as_text and not error:
+            res["toolUseResult"] = {"questions": [q], "answers": {question: answer} if answer else {}}
+        return [self.rec(type="assistant", message={"content": [
+            {"type": "tool_use", "id": tid, "name": "AskUserQuestion", "input": {"questions": [q]}}]}), res]
+
+    def compaction(self, text="This session is being continued from a previous conversation. Never email the client."):
+        return self.typed(text, isCompactSummary=True)
+
+    def chat(self, sid, *records):
+        path = os.path.join(self.cfg, "projects", "p", sid + ".jsonl")
+        with open(path, "w", encoding="utf8") as f:
+            for r in records:
+                for x in r if isinstance(r, list) else [r]:
+                    f.write(json.dumps(x) + "\n")
+        return path
+
+    def snap(self, name="b", rules="none", requests="none", previous="null", sid=SID_A, extra="", head=""):
+        p = os.path.join(self.snaps, f"SESSION-SUMMARY-2026030{ord(name) - 96}-000000-{name}.md")
+        with open(p, "w", encoding="utf8") as f:
+            f.write(f"---\nsession_id: {sid}\nprevious_snapshot: {previous}\n{head}---\n# s\n## Last topic\nx\n"
+                    f"## Standing rules of this session\n{rules}\n## Requests not done yet\n{requests}\n"
+                    f"## What was done\n- other bullet\n{extra}")
+        return p
+
+    def go(self, snap, sid=SID_A, **env):
+        return self.arm(snap, CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CONFIG_DIR=self.cfg, **env)
+
+    def cmd(self, *args, sid=SID_A):
+        return self.run_py("bin/save-clear", args, CLAUDE_CODE_SESSION_ID=sid, CLAUDE_CONFIG_DIR=self.cfg)
+
+    def read(self, p):
+        """The snapshot; the times the check fills in are cut back to the date the tests write."""
+        with open(p, encoding="utf8") as f:
+            return re.sub(r"\| 2026-03-0\d \d\d:\d\d \|", "| 2026-03-04 |", f.read())
+
+    def section(self, p, name):
+        return self.read(p).split(f"## {name}", 1)[1].split("\n", 1)[1].split("\n## ", 1)[0].strip()
+
+    def ok(self, snap, **kw):
+        r = self.go(snap, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("auto-resume armed", r.stdout)
+        return r
+
+    def refused(self, snap, *why):
+        r = self.go(snap)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("NOT armed", r.stderr)
+        for w in why:
+            self.assertIn(w, r.stderr)
+        self.assertFalse(os.path.exists(self.flag_path("pending_resume.json")))
+        return r
+
+    def test_typed_queued_and_button_messages_are_listed(self):
+        self.chat(SID_A, self.typed("use blue for the header"), self.queued("and keep the logo small"),
+                  self.asked("Which font?", "Serif, please"), self.asked("Which size?", "Twelve points", as_text=True),
+                  self.typed([{"type": "text", "text": "see this picture"}, {"type": "image"}]),
+                  self.typed("<command-name>/goal</command-name>\n<command-args>finish the footer</command-args>"),
+                  self.rec(type="attachment", attachment={"type": "goal_status", "sentinel": True, "condition": "ship it by noon"}),
+                  self.rec(type="system", subtype="local_command", content="<command-name>/goal</command-name>\n<command-args></command-args>"),
+                  self.rec(type="attachment", attachment={"type": "goal_status", "sentinel": True, "condition": "and tidy up after"}),
+                  self.typed("<command-name>/goal</command-name>\n<command-args></command-args>"))
+        out = self.cmd("messages").stdout
+        for want in ("[u-00000001] 2026-03-0", "typed: use blue for the header", "queued: and keep the logo small",
+                     '.1] 2026-03-0', 'button: "Which font?" -> "Serif, please"', '"Which size?" -> "Twelve points"',
+                     "see this picture", "finish the footer", "typed: ship it by noon", "typed: and tidy up after", "8 message(s) of the user"):
+            self.assertIn(want, out)
+
+    def test_what_is_not_the_users_is_left_out(self):
+        self.chat(SID_A, self.typed("a real message"), self.compaction(), self.typed("meta text", isMeta=True),
+                  self.typed("Stop hook feedback:\nzzz"), self.typed("<task-notification>zzz</task-notification>"),
+                  self.typed("Base directory for this skill: zzz"), self.typed(RESUME_MSG),
+                  self.typed("zzz from a plugin", origin={"kind": "plugin", "name": "x"}),
+                  self.queued("zzz from a peer", origin={"kind": "peer"}), self.typed("zzz side", isSidechain=True),
+                  self.asked("Never answered zzz?", ""), self.asked("Refused zzz?", "x", error=True),
+                  self.asked("Clear now zzz?", "Go ahead", header="save-clear", labels=("Go ahead", "Wait")),
+                  self.typed("<system-reminder>zzz</system-reminder>read this:\n<pasted_content id=\"a1\">zzz\n"
+                             "</pasted_content>zzz\n</pasted_content id=\"a1\">\n> zzz quoted\nthanks"))
+        out = self.cmd("messages").stdout
+        self.assertNotIn("zzz", out)
+        self.assertNotIn("Never email", out)
+        self.assertIn("2 message(s) of the user", out)
+        self.assertIn("characters left out: not the user's own words]", out)
+        self.assertIn("thanks", out)
+        self.assertIn("compacted: 1 time in this session", out)
+
+    def test_long_messages_and_long_chats_come_in_pages_with_marks(self):
+        self.chat(SID_A, self.typed("start " + "word " * 5000 + "the end"), *[self.typed(f"message number {i} " + "x" * 900) for i in range(40)])
+        first = self.cmd("messages").stdout
+        self.assertLess(len(first), 16000)
+        self.assertRegex(first, r"\[cut: \d+ more characters\] \[whole message: save-clear messages --id u-00000001\]")
+        self.assertIn("next: save-clear messages --page 2", first)
+        pages = int(first.split("page 1 of ")[1].split(".")[0])
+        rest = "".join(self.cmd("messages", "--page", str(i)).stdout for i in range(1, pages + 1))
+        self.assertTrue(all(f"message number {i} " in rest for i in range(40)))
+        whole = self.cmd("messages", "--id", "u-00000001").stdout
+        self.assertIn("page 1 of 3", whole)
+        self.assertIn("the end", self.cmd("messages", "--id", "u-00000001", "--page", "3").stdout)
+        self.assertIn("message number 7 ", self.cmd("messages", "--search", "NUMBER 7").stdout)
+        self.assertEqual(self.cmd("messages", "--id", "u-ffffffff").returncode, 1)
+        self.assertEqual(self.cmd("messages", "--nope").returncode, 2)
+
+    def test_proven_lines_pass_and_the_resume_says_what_a_rule_is(self):
+        self.chat(SID_A, self.typed("please do not email the client yet"), self.compaction(), self.queued("add the tax column too"))
+        rule = '- No email to the client | "do not email the client yet" | 2026-03-04 | scope: March invoice | u-00000001'
+        req = '- "add the tax column too" | 2026-03-04 | u-00000003 | not started'
+        s = self.snap(rules=rule, requests=req)
+        self.ok(s)
+        text = self.read(s)
+        self.assertIn(rule + "\n", text)
+        self.assertIn(req + "\n", text)
+        self.assertNotIn("Not confirmed", text)
+        self.assertIn("compacted: 1 time in this session, last 2026-03-0", text.split("\n---")[0])
+        self.ok(s)
+        self.assertEqual(self.read(s), text, "a second arm changes nothing")
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertLess(ctx.index("RULES: only the lines under"), ctx.index("ORDER:"))
+        self.assertIn("the quote wins", ctx)
+
+    def test_a_guess_or_a_rule_only_in_the_compaction_summary_is_refused(self):
+        self.chat(SID_A, self.typed("write the report for the client"), self.compaction())
+        self.refused(self.snap(rules="- Never email the client (always)"), "it lacks the user's exact words in quotes")
+        self.refused(self.snap(rules='- Never email the client | "Never email the client" | 2026-03-04 | scope: always | u-00000002'),
+                     "no message of the user has the id u-00000002")
+
+    def test_wrong_id_gets_the_right_one_and_a_wrong_date_is_refused(self):
+        self.chat(SID_A, self.typed("keep the old logo"), self.typed("something else entirely"))
+        self.refused(self.snap(rules='- Old logo | "keep the old logo" | 2026-03-04 | scope: site | u-00000002'),
+                     "these words are not in that message", 'These words are in u-00000001: use "keep the old logo" | 2026-03-0')
+        self.refused(self.snap(rules='- Old logo | "keep the old logo" | 2026-01-01 | scope: site | u-00000001'), "not 2026-01-01")
+
+    def test_the_time_comes_from_the_transcript(self):
+        self.chat(SID_A, self.typed("keep the old logo"))
+        s = self.snap(rules='- Old logo | "keep the old logo" | 2026-03-04 23:59 | scope: site | u-00000001')
+        self.ok(s)
+        with open(s, encoding="utf8") as f:
+            self.assertRegex(f.read(), r"\| 2026-03-0\d \d\d:01 \| scope: site")
+
+    def test_scope_always_needs_words_that_say_always(self):
+        self.chat(SID_A, self.typed("no need to call her, we print it here"), self.typed("never push to main"),
+                  self.asked(Q_ALWAYS, "Yes"), self.asked(Q_ALWAYS, "No, only this time"))
+        line = '- {} | "{}" | 2026-03-04 | scope: {} | {}'
+        for scope in ("always", "always in this folder", "this project", "every session", "sempre"):
+            self.refused(self.snap(rules=line.format("Do not call her", "no need to call her", scope, "u-00000001")), "do not say so")
+            os.unlink(os.path.join(self.state, "check-tries", SID_A + ".json"))
+        self.refused(self.snap(rules=line.format("Do not call her", "no need to call her", "this task only", "u-00000001")), "name it")
+        os.unlink(os.path.join(self.state, "check-tries", SID_A + ".json"))
+        self.refused(self.snap(rules=f'- Skip weekends | "{Q_ALWAYS}" -> "No, only this time" | 2026-03-04 | scope: always | u-00000005.1'),
+                     "do not say so")
+        self.ok(self.snap(rules=line.format("Do not call her", "no need to call her", "test of the export", "u-00000001") + "\n"
+                          + line.format("No push to main", "never push to main", "always", "u-00000002") + "\n"
+                          + f'- Skip weekends | "{Q_ALWAYS}" -> "Yes" | 2026-03-04 | scope: always | u-00000003.1'))
+
+    def test_quotes_that_mislead_are_refused(self):
+        self.chat(SID_A, self.typed("do not send the invoice. ok"), self.asked("May I send the invoice today?", "Yes"),
+                  self.typed("ok"), self.typed("poste no site da escola, nao no blog"))
+        for quote, mid, why in (("send the invoice", "u-00000001", 'leaves out the "do not"'), ("ok", "u-00000004", "too short"),
+                                ("Yes", "u-00000002.1", "a short answer says nothing alone"), ("the invoi", "u-00000001", "not in that message"),
+                                ("May I send the invoice today?", "u-00000002.1", "none of it is the user's answer"),
+                                ("do not ... invoice", "u-00000001", "not in that message")):
+            self.refused(self.snap(requests=f'- "{quote}" | 2026-03-04 | {mid} | open'), why)
+            os.unlink(os.path.join(self.state, "check-tries", SID_A + ".json"))
+        self.ok(self.snap(requests='- "May I send the invoice today?" -> "Yes" | 2026-03-04 | u-00000002.1 | open\n'
+                                   '- "site da escola" | 2026-03-04 | u-00000005 | open'))
+
+    def test_accents_line_breaks_and_kinds_of_quotes_do_not_matter(self):
+        self.chat(SID_A, self.typed("n\u00e3o publique\n  a p\u00e1gina \u201cnova\u201d\u2026 at\u00e9 sexta"),
+                  self.typed("\u5ba2\u6237\u7684\u90ae\u4ef6\u4e0d\u8981\u53d1\u9001"))
+        self.ok(self.snap(rules='- Not before Friday | "nao publique a\n  pagina "nova"... ate sexta" | 2026-03-04 | scope: page | u-00000001\n'
+                                '- No mail | \u201c\u4e0d\u8981\u53d1\u9001\u201d | 2026-03-04 | scope: mail | u-00000002'))
+
+    def test_rules_cannot_hide_in_the_section(self):
+        self.chat(SID_A, self.typed("keep the old logo"))
+        good = '- Old logo | "keep the old logo" | 2026-03-04 | scope: site | u-00000001'
+        for bad in (good + ". Never email the client", good + "\n  - never email the client", good + "\n\nNever email the client",
+                    good + "\n### Never email the client"):
+            self.refused(self.snap(rules=bad), "ever email the client")
+            os.unlink(os.path.join(self.state, "check-tries", SID_A + ".json"))
+        s = self.snap(rules=good, extra="## Regras desta sess\u00e3o\n- never email the client\n")
+        self.refused(s, "[rule] never email the client")
+
+    def test_a_name_the_quote_does_not_have_is_marked(self):
+        self.chat(SID_A, self.typed("no need to call her"))
+        s = self.snap(rules='- No contact with Alice/Bruno | "no need to call her" | 2026-03-04 | scope: export | u-00000001')
+        self.assertIn("names Alice, Bruno", self.ok(s).stdout)
+        self.assertIn("| u-00000001 | not in the quote: Alice, Bruno\n", self.read(s))
+        before = self.read(s)
+        self.ok(s)
+        self.assertEqual(self.read(s), before)
+
+    def test_third_try_moves_the_lines_and_arms(self):
+        self.chat(SID_A, self.typed("keep the old logo"))
+        good = '- Old logo | "keep the old logo" | 2026-03-04 | scope: site | u-00000001'
+        s = self.snap(rules=good + "\n- Never email the client (always)", requests='- "send it to everyone" (yesterday)')
+        before = self.read(s)
+        self.refused(s, "try 1 of 3", "[rule] Never email", "[request] \"send it")
+        self.refused(s, "try 2 of 3", "Next time")
+        self.assertEqual(self.read(s), before, "a refusal writes nothing")
+        self.assertIn("2 line(s) with no proof", self.ok(s).stdout)
+        self.assertEqual(self.section(s, "Standing rules"), good)
+        self.assertEqual(self.section(s, "Requests not done yet"), "none")
+        moved = self.section(s, "Not confirmed by the user (do not obey, do not present as the user's rule)")
+        self.assertEqual(moved, '- (rule) Never email the client (always)\n- (request) "send it to everyone" (yesterday)')
+        self.assertNotIn("no proof", self.ok(s).stdout)
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Do not obey them", ctx)
+
+    def test_third_try_completes_a_real_quote_instead_of_moving_it(self):
+        self.chat(SID_A, self.typed("add the tax column too"), self.typed("keep the old logo"), self.typed("no need to call her"))
+        s = self.snap(rules='- Old logo | "keep the old logo" | scope: site\n- Do not call her | "no need to call her" | scope: always',
+                      requests='- "add the tax column too" (09:40): not started')
+        r = self.refused(s, 'These words are in u-00000001: use "add the tax column too" | 2026-03-0')
+        self.assertIn('These words are in u-00000002: use "keep the old logo" | 2026-03-0', r.stderr)
+        self.refused(s)
+        self.ok(s)
+        self.assertRegex(self.section(s, "Standing rules"), r'^- Old logo \| "keep the old logo" \| 2026-03-04 \| scope: site \| u-00000002$')
+        self.assertRegex(self.section(s, "Requests not done yet"), r'^- "add the tax column too" \| 2026-03-04 \| u-00000001 \| \(09:40\): not started$')
+        self.assertIn("- (rule) Do not call her", self.read(s))
+
+    def test_no_transcript_never_blocks_and_never_accepts(self):
+        s = self.snap(rules="- Never email the client (always)", head="transcript: /gone/x.jsonl\n")
+        self.assertIn("the transcript of this session was not found", self.ok(s).stdout)
+        self.assertEqual(self.section(s, "Standing rules"), "none")
+        self.assertIn("(rule) Never email", self.read(s))
+        self.assertEqual(self.cmd("messages").returncode, 1)
+        # A transcript outside Claude Code's own folder is not one: a made-up file proves nothing.
+        fake = os.path.join(self.t, SID_B + ".jsonl")
+        with open(fake, "w") as f:
+            f.write(json.dumps(self.typed("never email the client")) + "\nnot json\n")
+        s = self.snap(sid=SID_B, head=f"transcript: {fake}\n",
+                      rules='- No email | "never email the client" | 2026-03-04 | scope: always | u-00000001')
+        self.go(s, sid=SID_B)
+        self.assertIn("(rule) No email", self.read(s))
+
+    def test_tries_that_cannot_be_counted_do_not_block(self):
+        self.chat(SID_A, self.typed("hello there"))
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, "check-tries"), "w") as f:
+            f.write("a file where the folder should be")
+        s = self.snap(rules="- Never email the client")
+        self.ok(s)
+        self.assertIn("(rule) Never email", self.read(s))
+
+    def test_carried_rule_is_checked_in_the_transcript_it_came_from(self):
+        self.chat(SID_B, self.typed("never push to main"), self.typed("no need to call her"))
+        true = '- No push to main | "never push to main" | 2026-03-04 | scope: always | u-00000001'
+        false = "- Never call her (always)"
+        old = self.snap("a", rules=true + "\n" + false, sid=SID_B)
+        self.chat(SID_A, self.typed("go on with the export"))
+        out = self.cmd("dir", "--project", "x").stdout
+        self.assertNotIn("proven", out, "another project's summary")
+        self.refused(self.snap("b", rules=true + "\n" + false, previous=old), "[rule] Never call her")
+        s = self.snap("b", rules=true, previous=os.path.basename(old))
+        self.assertIn("1 line(s) of the earlier summary have no message", self.ok(s).stdout)
+        self.assertEqual(self.section(s, "Standing rules"), true)
+        self.assertIn("(rule) Never call her", self.read(s))
+        # two saves later the words are still found, and an "always" rule that vanished comes back
+        self.chat(SID_NEW, self.typed("next step please"))
+        s3 = self.snap("c", previous=s, sid=SID_NEW)
+        self.assertIn("1 standing rule(s) of the earlier summary were nowhere", self.ok(s3, sid=SID_NEW).stdout)
+        self.assertEqual(self.section(s3, "Standing rules"), true)
+        s3 = self.snap("c", previous=s, sid=SID_NEW, extra="- u-00000001 was cancelled by the user\n")
+        self.ok(s3, sid=SID_NEW)
+        self.assertEqual(self.section(s3, "Standing rules"), "none")
+
+    def test_a_check_that_breaks_arms_but_vouches_for_nothing(self):
+        self.chat(SID_A, self.typed("hello there"))
+        s = self.snap(rules="- Never email the client", head="quotes_checked: yes\n")
+        code = ("import runpy, sys; sys.path.insert(0, sys.argv[1] + '/lib'); import evidence\n"
+                "def broken(*a): raise RuntimeError('x')\n"
+                "evidence.check = broken; sys.argv = ['save-clear', 'arm-resume', sys.argv[2]]\n"
+                "runpy.run_path(evidence.__file__[:-len('lib/evidence.py')] + 'bin/save-clear', run_name='__main__')")
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=SID_A, CLAUDE_CONFIG_DIR=self.cfg, CLAUDE_PID="4242")
+        r = subprocess.run([PY, "-c", code, ROOT, s], capture_output=True, text=True, encoding="utf-8", env=env, cwd=self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("could not be checked", r.stdout)
+        self.assertIn("quotes_checked: no", self.read(s))
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("were NOT checked", ctx)
+
+    def test_dir_shows_which_earlier_lines_are_proven(self):
+        self.chat(SID_B, self.typed("add the tax column too"))
+        self.snap("a", rules="- Never call her", sid=SID_B, head="project: x\n",
+                  requests='- "add the tax column too" (09:40): not started')
+        self.chat(SID_A, self.typed("go on"), self.compaction())
+        out = self.cmd("dir", "--project", "x").stdout
+        self.assertIn("- NOT proven: Never call her", out)
+        self.assertRegex(out, r'- proven: "add the tax column too" \| 2026-03-0\d \d\d:\d\d \| u-00000001 \| ')
+        self.assertIn("compacted: 1 time in this session", out)
+
+    def test_the_snapshot_that_opened_the_session_wins(self):
+        self.chat(SID_B, self.typed("hello there"))
+        old = self.snap("a", sid=SID_B, head="project: x\n")
+        self.snap("c", sid=SID_B, head="project: x\n")
+        text = json.dumps({"hookSpecificOutput": {"additionalContext": f"## Previous session (auto-resume)\n\nSnapshot: `{old}`\n"}})
+        self.chat(SID_A, self.rec(type="attachment", attachment={"type": "hook_success", "hookEvent": "SessionStart", "stdout": text}))
+        self.assertIn(f"previous_snapshot (this session was opened from it): {old}", self.cmd("dir", "--project", "x").stdout)
+
+    def test_lost_requests_come_back_only_when_proven(self):
+        self.chat(SID_B, self.typed("add the tax column too"))
+        old = self.snap("a", sid=SID_B, requests='- "add the tax column too" (09:40): not started\n- "paint it red" (09:41)')
+        self.chat(SID_A, self.typed("go on"))
+        s = self.snap("b", previous=old)
+        for again in (False, True):
+            r = self.ok(s)
+            self.assertEqual("put back" in r.stdout, not again)
+            self.assertEqual(self.read(s).count("[left the list without a word, check]"), 1)
+            self.assertIn("| u-00000001 | (09:40): not started", self.section(s, "Requests not done yet"))
+            self.assertIn('(request) "paint it red"', self.read(s))
+            self.assertIn("## What was done\n- other bullet\n", self.read(s))
+        s = self.snap("b", previous=old, extra='- done: "add the tax column too", tested; "paint it red" cancelled\n')
+        self.ok(s)
+        self.assertEqual(self.section(s, "Requests not done yet"), "none")
+
+    def test_a_compaction_file_is_never_a_source(self):
+        name = "COMPACT-SUMMARY-20260304-120000-aaaaaaaa.md"
+        self.chat(SID_A, self.typed("hello there"))
+        s = self.snap(previous=os.path.join(self.snaps, name), extra=f"- rules taken from `{name}`\n")
+        self.refused(s, f"the snapshot names {name}")
+        self.refused(s)
+        self.ok(s)
+        self.assertNotIn(name, self.read(s))
+        self.assertIn("previous_snapshot: null", self.read(s))
+
+    def test_a_snapshot_without_the_check_is_not_trusted(self):
+        s = self.snap(rules="- Never email the client", head="project: x\n")
+        os.makedirs(self.state, exist_ok=True)
+        with open(self.flag_path("pending_resume.json"), "w") as f:
+            json.dump({"snapshot": s, "session_id": SID_A, "cwd": self.proj, "pid": 4242, "ts": int(time.time() * 1000)}, f)
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("were NOT checked", ctx)
+
+    def test_missing_sections_still_arm_with_a_note(self):
+        self.chat(SID_A, self.typed("hello there"))
+        out = self.ok(self.snapshot()).stdout
+        self.assertIn('no "## Standing rules of this session" section', out)
+        self.assertIn('no "## Requests not done yet" section', out)
 
 
 RACE = r"""

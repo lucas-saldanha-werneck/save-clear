@@ -8,8 +8,14 @@
   save-clear ask                 save-and-clear mode, BEFORE the save: with the confirm_seconds option (tmux
                                  only) tell Claude to ask "clear now?" first and start the helper that answers
                                  "go ahead" after the wait; "wait" = nothing saved, nothing cleared
-  save-clear arm-resume <file>   run on_save_command (its output is appended to <file>), then: the next
-                                 session started by /clear in THIS session gets <file>
+  save-clear messages [--search <words>] [--id <id>] [--page <n>] [--snapshot <file>]
+                                 the user's real messages in this session (typed, queued, button answers), read
+                                 from the transcript, in pages, each with its date and id. --snapshot: from the
+                                 session that wrote <file> (with --search or --id: also the ones before it)
+  save-clear arm-resume <file>   check each standing rule and open request of <file> against the user's real
+                                 messages (exit 1 = not armed, with the lines to fix); then run on_save_command
+                                 (its output is appended to <file>), and: the next session started by /clear in
+                                 THIS session gets <file>
   save-clear arm-clear [--now]   pick how the automatic /clear can be sent and arm the Stop hook. With the
                                  confirm_seconds option (tmux only) it also tells Claude to ask "clear now?"
                                  first, unless `ask` already asked before the save; --now skips that question
@@ -31,6 +37,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import evidence  # noqa: E402
 import resume  # noqa: E402
 from common import (ASKED_DIR, BIN, CONFIRM_HEADER, clear_needs_link, MAX_REARMS, all_clears, newest_bin, asked_path, drop_asked, take_asked, app_session_info, clear_key, clear_path, confirm_seconds,  # noqa: E402
                     describe_subagents, desktop_app_session, extra_steps,
@@ -80,14 +87,18 @@ def snapshot_facts(d, project):
     print(f"session_id: {os.environ.get('CLAUDE_CODE_SESSION_ID') or '(unknown)'}")
     prev = sorted((p for p in glob.glob(os.path.join(d, "SESSION-SUMMARY-*.md")) if _front_project(p) == project),
                   key=os.path.getmtime)
-    print(f"previous_snapshot (newest of project {project}; the snapshot that opened this session wins): "
-          f"{prev[-1] if prev else 'null'}")
-    left = resume.requests_of(prev[-1]) if prev else None
-    if left:
-        print(f"open requests in previous_snapshot ({len(left)}; carry each one over to "
-              f"\"{resume.REQUESTS_SECTION}\" unless it is done or the user cancelled it):")
-        for item in left:
-            print(f"- {item}")
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
+    opened = evidence.opened_from(sid)
+    previous = opened or (prev[-1] if prev else "")
+    print(f"previous_snapshot ({'this session was opened from it' if opened else f'newest of project {project}; the snapshot that opened this session wins'}): "
+          f"{previous or 'null'}")
+    try:
+        facts = evidence.dir_text(sid, previous)
+    except Exception as e:  # the save goes on; arm-resume checks again
+        log("evidence", f"dir: {e!r}")
+        facts = ""
+    if facts:
+        print(facts)
     print(f"transcript: {transcript_of(os.environ.get('CLAUDE_CODE_SESSION_ID')) or '(not found)'}")
     g = _git_state(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     if g:
@@ -142,15 +153,48 @@ def on_save(snapshot, session_id):
     return f"on_save_command: added {len(out.splitlines())} line(s) to the snapshot"
 
 
+def cmd_messages(args):
+    """The user's real messages, from the transcript."""
+    opts, rest = {}, list(args)
+    while rest:
+        k = rest.pop(0)
+        if k not in ("--search", "--id", "--page", "--snapshot", "--session") or not rest:
+            print(f"save-clear messages: unknown or incomplete option {k!r}", file=sys.stderr)
+            return 2
+        opts[k[2:]] = rest.pop(0)
+    snap = os.path.abspath(os.path.expanduser(opts["snapshot"])) if opts.get("snapshot") else ""
+    if snap and not os.path.isfile(snap):
+        print(f"save-clear messages: snapshot not found: {snap}", file=sys.stderr)
+        return 1
+    page = int(opts["page"]) if opts.get("page", "").isdigit() else 1
+    rc, text = evidence.messages_text(opts.get("session") or os.environ.get("CLAUDE_CODE_SESSION_ID") or "", snap,
+                                      opts.get("search", ""), opts.get("id", ""), page)
+    print(text, file=sys.stderr if rc else sys.stdout)
+    return rc
+
+
 def cmd_arm_resume(args):
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or (args[1] if len(args) > 1 else "")
+    snap = os.path.abspath(os.path.expanduser(args[0])) if args and args[0] else ""
+    checks = ""
+    if snap and os.path.isfile(snap):
+        try:
+            ok, checks = evidence.check(snap, session_id)
+        except Exception as e:  # never lose the save to a bug here: the resume then calls the rules unchecked
+            log("evidence", f"check failed: {e!r}")
+            evidence.uncheck(snap)
+            ok, checks = True, ("check: the rules and requests could not be checked (see the save-clear log); the next session is "
+                                "told so.")
+        if not ok:
+            print(checks, file=sys.stderr)
+            return 1
     note = on_save(args[0] if args else "", args[1] if len(args) > 1 else None)
     if note:
         print(note)
     ok, msg = resume.arm(args[0] if args else "", args[1] if len(args) > 1 else None)
     print(msg, file=sys.stdout if ok else sys.stderr)
-    todo = resume.requests_check(os.path.abspath(os.path.expanduser(args[0]))) if ok else ""
-    if todo:
-        print(todo)
+    if ok and checks:
+        print(checks)
     return 0 if ok else 1
 
 
@@ -558,6 +602,8 @@ def main(argv):
     cmd, args = argv[0], argv[1:]
     if cmd == "dir":
         return cmd_dir(args)
+    if cmd == "messages":
+        return cmd_messages(args)
     if cmd == "ask":
         return cmd_ask(args)
     if cmd == "arm-resume":

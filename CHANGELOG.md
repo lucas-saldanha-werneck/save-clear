@@ -2,6 +2,17 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.31.0 (2026-12-31)
+
+- Standing rules and open requests now come from what you really said, checked by script. Before, a summary written after a compaction took them from the compaction's summary and each save copied the rules of the save before, so a guess of Claude, or an answer about one task, became "the user's rule, always".
+- New `save-clear messages`: your real messages (typed, queued, button answers) from the transcript, in pages, each with date and id. Works across a compaction.
+- `arm-resume` checks each rule and request: your exact words, date, message id and, for a rule, its scope. A line that fails is named with its fix and the resume is not armed; on the third try the script moves what still fails to `## Not confirmed by the user` and arms, so a save is never blocked. "always" needs words that say so.
+- Lines carried from earlier summaries are checked in the transcripts they came from. Summaries from before this version are looked up on the next save. A proven request or "always" rule that vanished is put back; an unproven one no longer is.
+- The summary says whether the session compacted, and one that names a `COMPACT-SUMMARY-*` file is refused.
+- `dir --project` uses the snapshot that opened the session as `previous_snapshot` and marks its rules and requests `proven` or `NOT proven`.
+- The resume tells the next session that only the quoted lines are your rules, and that the quote wins over the rule next to it.
+- Limits: a quote proves the words, not the meaning; Claude Code's own compaction is not controlled. See the README.
+
 ## 0.30.0 (2026-12-31)
 
 - New option `clear_needs_link` (off by default): the automatic `/clear` happens only when the summary has a link (`summary_url:`) to go back to. Without one the summary is still saved, the conversation stays on the screen, and the reply says why.
