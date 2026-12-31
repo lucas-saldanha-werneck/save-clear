@@ -186,6 +186,11 @@ printf '{"type":"user","timestamp":"%s","message":{"content":"one more thing"}}\
 "$PY" "$R/bin/save-clear-send" tmux "$PANE" "$C" "$FU" "$TP"
 [ -z "$(typed)" ] && ok "nothing typed" || bad "typed: $(typed | tr '\n' '|')"
 
+echo "== T17b: 2nd message, the session went back to work for 12 s -> waits, then sent once"
+new_case newsidbusy
+"$PY" "$R/bin/save-clear-send" tmux "$PANE" "$C" "$FU" ""; rc=$?
+[ $rc -eq 0 ] && [ "$(typed | wc -l | tr -d ' ')" = 1 ] && typed | grep -q '^save-clear: pending questions' && ok "sent after the busy turn" || bad "rc=$rc typed: $(typed | tr '\n' '|'); log: $(logf)"
+
 echo "== T18: 2nd message, pane runs ANOTHER session -> refused, nothing typed"
 new_case mismatch
 "$PY" "$R/bin/save-clear-send" tmux "$PANE" "$C" "$FU" ""; rc=$?

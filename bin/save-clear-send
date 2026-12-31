@@ -628,7 +628,9 @@ def run_tmux():
 def run_followup():
     """The 2nd message after the summary turn (started by hooks/resume_turn_guard.py stop). Same checks as the
     resume request (right session, idle, EMPTY prompt, Enter re-checked) plus: the user wrote nothing since the
-    resume. Never re-arms and never waits long: if the moment passed, the user asks next turn."""
+    resume. Never re-arms. When another Stop hook sent the session back to work, it waits for that turn to end
+    (15 min at most): the summary turn's questions still have to be asked."""
+    busy_wait = float(os.environ.get("SAVE_CLEAR_FOLLOWUP_BUSY_WAIT") or 900)
     resume_mode = bool(json.loads(flag_json or "{}").get("resume"))
     msg, what = (RESUME_MSG, "resume request after a manual /clear") if resume_mode else (FOLLOWUP_MSG, "2nd message")
     time.sleep(float(os.environ.get("SAVE_CLEAR_START_DELAY", "2")))  # let the other Stop hooks finish
@@ -641,8 +643,8 @@ def run_followup():
         else:
             log(f"{what} not sent: the pane does not run session {short(sid)}")
             return 0
-    t0, busy_since, last = time.time(), None, ""
-    while time.time() - t0 < 60:
+    t0, busy_since, busy_total, last = time.time(), None, 0.0, ""
+    while busy_since or time.time() - t0 - busy_total < 60:  # time at work does not count in the 60 s
         if new_messages():
             log(f"{what} not sent: the user wrote after the summary")
             return 0
@@ -656,10 +658,11 @@ def run_followup():
             return 0
         if why == "busy":
             busy_since = busy_since or time.time()
-            if time.time() - busy_since > 8:
+            if time.time() - busy_since > (8 if resume_mode else busy_wait):
                 log(f"{what} not sent: the session went back to work")
                 return 0
-        else:
+        elif busy_since:
+            busy_total += time.time() - busy_since
             busy_since = None
         if why != last:
             log(f"{what} waiting: {why}")

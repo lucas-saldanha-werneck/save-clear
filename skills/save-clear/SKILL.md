@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.29.1"
+version: "0.30.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -77,6 +77,7 @@ metadata:
 
 8. **Save-and-clear mode: `save-clear arm-clear`** (only with step 6 armed). It prints `save-clear: mode=<mode>`:
    - **`tmux` / `bg`:** armed. End the turn at once with the step 7 reply; run nothing after it. A `confirm:` line → do what it says before ending the turn; on "wait", run the `disarm` it gives and reply that the summary is saved and the clear waits for the user. When the user later asks to clear, run `save-clear arm-clear --now` (first add anything new under `## After the save`).
+   - **`held`:** no link, so no clear: do what it printed.
    - **`manual`:** reply with the "save" form: "You can /clear now."
    - **`t3`:** do what it printed; end with one line telling the user to open the new thread, with its id. **`t3-wait`:** step 7 reply saying the move waits for the subagents; add each result under `## After the save`; run `arm-clear` again when none is left.
    - **`app`:** without the `mcp__ccd_session_mgmt__clear_session` tool (ToolSearch if only listed) → "You can /clear now." and stop. Otherwise:

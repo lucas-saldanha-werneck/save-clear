@@ -2,6 +2,13 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.30.0 (2026-12-31)
+
+- New option `clear_needs_link` (off by default): the automatic `/clear` happens only when the summary has a link (`summary_url:`) to go back to. Without one the summary is still saved, the conversation stays on the screen, and the reply says why.
+- Fix: the automatic save could ask "clear now?" right after a long reply. The Stop hook counted the reply from the transcript, which can still lack it at that moment; it now also reads the length from the hook input.
+- Change: a long reply again delays the request up to 3 turns, however far over the limit (undoes 0.29.1). If Claude Code compacts before the save, raise its auto-compact window or lower `context_cap_tokens`.
+- Fix: the "pending questions" message after a resume was dropped when another Stop hook sent the session back to work. It now waits for that turn to end (15 minutes at most).
+
 ## 0.29.1 (2026-12-30)
 
 - Fix: a long reply no longer delays the "save now" request once the context is 15% over the limit. Before, it could wait 3 turns in a row, and a session grew from 258k to 347k tokens and was compacted before it was saved.

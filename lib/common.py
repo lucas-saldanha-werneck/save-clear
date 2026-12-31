@@ -151,6 +151,7 @@ OPTIONS = {
     "snapshot_dir": "SAVE_CLEAR_SNAPSHOT_DIR",
     "notify_command": "SAVE_CLEAR_NOTIFY",
     "publish_link": "SAVE_CLEAR_PUBLISH_LINK",
+    "clear_needs_link": "SAVE_CLEAR_CLEAR_NEEDS_LINK",
     "context_cap_tokens": "SAVE_CLEAR_CAP_TOKENS",
     "idle_minutes": "SAVE_CLEAR_IDLE_MINUTES",
     "idle_min_tokens": "SAVE_CLEAR_IDLE_MIN_TOKENS",
@@ -387,6 +388,12 @@ ON_VALUES = ("1", "on", "true", "yes")
 
 def publish_link():
     return setting("publish_link").lower() in ON_VALUES
+
+
+def clear_needs_link():
+    """The `clear_needs_link` option: on = the automatic /clear is armed only when the snapshot has a
+    `summary_url:` link, so the user can always go back to what the /clear wiped from the screen."""
+    return setting("clear_needs_link").lower() in ON_VALUES
 
 
 def kill_background_tasks():
