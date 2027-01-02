@@ -879,11 +879,13 @@ NEGATED = re.compile(
 # When unsure, keep the item: one that comes back is marked and seen, one that closes by mistake is silently lost.
 DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|(?:a)?waiting|wip|"
                    r"in progress|ongoing|blocked|unfinished|incomplete|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
-                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|no se|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
-                   r"|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa]|to-?do)\W*$")
+                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|no se|e[nm] process?o|(?:a|por|sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
+                   r"|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa])\W*$"
+                   # "todo" is also "all" in Spanish: "todo listo" is finished
+                   r"|^\W*to-?do\b(?! (?:list|hech|ok\b|bien|funcion|correct|complet|termin|resuelt|en orden|verde|salio))")
 # After a finished verb these say something else: "Verified that the tests still work".
 STILL = re.compile(
-    r"\b(?:(?:still|remains|ainda|continua|segue|sigue|permanece) (?:esta )?(?:open|abert|abiert|runn|work|fail|in\b|em\b|en\b|sem|sin)\w*|"
+    r"\b(?:(?:still|remains|ainda|continua|segue|sigue|permanece) (?:esta )?(?:open|abert|abiert|need|runn|work|fail|in\b|em\b|en\b|sem|sin)\w*|"
     r"(?:started|starting|iniciad[oa]|comecad[oa]|comecei|iniciei|empezad[oa])(?!.*\b(?:success|sucesso|exito|ok)))\b")
 FINISHED = re.compile(r"^\W*(?:done|feito|hecho|verified|checked|confirmed|verifi(?:quei|cado|que)|confirm(?:ei|ado|e)|conferi(?:do)?)\b(?! if\b)")
 
@@ -891,12 +893,11 @@ FINISHED = re.compile(r"^\W*(?:done|feito|hecho|verified|checked|confirmed|verif
 def _positive(entry, subject, promise):
     """A citation in What was done closes an item, with any explanation after it, unless the status is negative:
     its first clause has a negation or a doubt, or "not done" stands anywhere. Quoted words are not the status."""
-    todo = re.search(r"\bTODO\b(?! [A-Z]{2})", re.sub(r'"[^"]*"', " ", entry))  # "todo" is "all" in Spanish
     status, subject = norm(entry), norm(subject)
     status = status.replace(f'"{subject}"' if f'"{subject}"' in status else subject, " ", 1)
     status = re.sub(r"[*_`]+", "", re.sub(r'"[^"]*"', " ", status))
     first = next((c for c in re.split(r"[.,;:()]|\s-+\s", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
-    doubt = NEGATED.search(status) or todo or DOUBT.search(first) or (STILL.search(first) and not FINISHED.search(first))
+    doubt = NEGATED.search(status) or DOUBT.search(first) or (STILL.search(first) and not FINISHED.search(first))
     return not doubt and (not promise or bool(PROMISE_END.search(status)))
 
 
