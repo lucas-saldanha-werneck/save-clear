@@ -291,7 +291,7 @@ def cmd_ask(args):
         print(f"save-clear: no question here ({why}). Go on with the save.")
         return 0
     try:
-        subprocess.Popen([sys.executable, newest_bin("save-clear-confirm"), pane, f"{secs:g}"],
+        subprocess.Popen([sys.executable, newest_bin("save-clear-confirm"), pane, f"{secs:g}", sid],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     except OSError as e:  # nobody would answer the question for the user: do not ask it
@@ -495,7 +495,7 @@ def cmd_arm_clear(args):
         log("arm", f"session {sid[:8]}: the question was asked before the save; not asking again")
     if secs:
         try:
-            subprocess.Popen([sys.executable, newest_bin("save-clear-confirm"), target, f"{secs:g}"],
+            subprocess.Popen([sys.executable, newest_bin("save-clear-confirm"), target, f"{secs:g}", sid],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
         except OSError as e:  # nobody would answer the question for the user: do not ask it

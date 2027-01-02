@@ -45,7 +45,7 @@ class Base(unittest.TestCase):
                     if not k.startswith(("CLAUDE", "TMUX", "SAVE_CLEAR", "TERM_PROGRAM", "LC_TERMINAL", "T3CODE"))}
         self.env.update(SAVE_CLEAR_UNDER_TERMINAL="0", SAVE_CLEAR_NESTED_CLAUDE="0", SAVE_CLEAR_STATE_DIR=self.state, SAVE_CLEAR_SNAPSHOT_DIR=self.snaps,
                         SAVE_CLEAR_CLAUDE="/nonexistent/claude", SAVE_CLEAR_POINTER=os.path.join(t, "pointer"),
-                        SAVE_CLEAR_APP_LOG=os.path.join(t, "app-main.log"),
+                        SAVE_CLEAR_APP_LOG=os.path.join(t, "app-main.log"), SAVE_CLEAR_SESSIONS_DIR=os.path.join(t, "sessions"),
                         SAVE_CLEAR_CONFIG=os.path.join(t, "user-config.json"),
                         SAVE_CLEAR_CHECK_WAIT="0")  # no pause between the tries of the target check
         # A fake tmux first on PATH: no test ever reaches a real tmux server.
@@ -659,12 +659,29 @@ class QuotedRules(Base):
                        "iniciado — aguardando aprovação", "awaiting approval", "TODO after approval", "WIP", "en progreso",
                        "no se desplegó", "open", "still open", "continua aberto", "sigue abierto", "TODO", "TODO API tests", "Left as TODO", "TODO complete the migration", "Todo add tests", "por hacer", "still needs work", "Started working on it", "Implementação iniciada",
                        "done; PR #42 open", "done, server started", "**done**", "done — not tested on Windows",
+                       "TODO correct typo", "TODO list endpoints", "TODO OS upgrade", "Confirmed migration started and is still running",
+                       "Confirmado que a migração foi iniciada e ainda está rodando", "Done but still failing on Windows",
+                       "Confirmado que la migración se ha iniciado y sigue ejecutándose", "em aberto", "ficou em aberto", "en espera",
+                       "sigue en espera", "hecho TODO add tests", "left in the TODO", "No he hecho todo, falta publicar", "No he hecho todo",
+                       "Aún no hemos hecho todo", "No se ha hecho todo", "hecho todo, falta publicar", "Hecho TODO: add tests",
+                       "Confirmed: started and is still running", "Confirmed migration started and is still working on it",
                        "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
             with self.subTest(status=status):
                 s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
                                                  f'- p-12345678 "rerun tests": {status}\n')
                 self.ok(s)
                 self.assertEqual(self.read(s).count(DROPPED), 0 if status.startswith(("done,", "done;", "done —", "**done")) else 1 if "sem erros" in status else 2)
+
+    def test_finished_statuses_that_look_unfinished_still_close(self):
+        self.chat(SID_A, self.typed("deploy to production"))
+        old = self.snap("a", requests=f'- "deploy to production" | {self.day} | u-00000001 | open')
+        for status in ("hecho todo", "Hecho todo.", "todo listo", "todo correcto", "todo funciona", "todo o fluxo testado",
+                       "updated the todo list", "Verified that the tests still work", "checked, still passing",
+                       "Verified: server started successfully", "confirmado que ainda funciona"):
+            with self.subTest(status=status):
+                s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n')
+                self.ok(s)
+                self.assertNotIn(DROPPED, self.read(s))
 
     def test_button_answer_must_appear_outside_the_question(self):
         question = "Should I run Windows or Linux?"
@@ -2397,16 +2414,17 @@ class IdleTrigger(Base):
         self.agents_file = os.path.join(self.t, "agents.json")
         fake = os.path.join(self.t, "fake_claude_agents.py")
         with open(fake, "w") as f:
-            # Records each call; from the 2nd call on it answers FAKE_AGENTS_LATER if that file exists.
+            # Records each call; from the 3rd call on (right before Enter) it answers FAKE_AGENTS_LATER if that file exists.
             f.write("import os, sys\n"
                     "c = os.environ['FAKE_AGENTS'] + '.calls'\n"
                     "n = (len(open(c).read()) if os.path.exists(c) else 0) + 1\n"
                     "open(c, 'a').write('x')\n"
                     "later = os.environ['FAKE_AGENTS'] + '.later'\n"
-                    "src = later if n > 1 and os.path.exists(later) else os.environ['FAKE_AGENTS']\n"
+                    "src = later if n > 2 and os.path.exists(later) else os.environ['FAKE_AGENTS']\n"
                     "sys.stdout.write(open(src).read())\n")
         self.env.update(SAVE_CLEAR_CLAUDE=fake, FAKE_AGENTS=self.agents_file, SAVE_CLEAR_PROJECTS_DIR=self.projects,
-                        SAVE_CLEAR_IDLE_TYPE_DELAY="0", FAKE_TMUX_PANES=f"{self.PANE_PID} %7")
+                        SAVE_CLEAR_IDLE_TYPE_DELAY="0", FAKE_TMUX_PANES=f"{self.PANE_PID} %7",
+                        SAVE_CLEAR_IDLE_LOOKAHEAD="0")
         self.set_agents()
 
     def set_agents(self, status="idle", kind="interactive", sid=SID_A, later=False):
@@ -2419,7 +2437,7 @@ class IdleTrigger(Base):
         with open(p, "w") as f:
             for r in rows:
                 f.write(json.dumps(r) + "\n")
-            f.write(json.dumps({"type": "assistant", "message": {"usage": {
+            f.write(json.dumps({"type": "assistant", "timestamp": self.at(idle_min), "message": {"usage": {
                 "input_tokens": 10, "cache_read_input_tokens": tokens - 10, "cache_creation_input_tokens": 0}}}) + "\n")
         t = time.time() - idle_min * 60
         os.utime(p, (t, t))
@@ -2472,7 +2490,7 @@ class IdleTrigger(Base):
         self.assertEqual(self.typed(), [])
         self.idle()  # a real run records the decision for this idle stretch
         self.assertEqual(self.idle("--dry-run").stdout, "", "decided once per idle stretch")
-        self.session(tokens=30000)  # a new idle stretch, with a lower limit
+        self.session(tokens=30000, idle_min=54)  # a new idle stretch, with a lower limit
         self.assertIn("would-type" if not NO_TMUX else "not in a tmux pane",
                       self.idle("--dry-run", "--min-tokens", "20000").stdout)
 
@@ -2635,15 +2653,15 @@ class IdleTrigger(Base):
         asked1, words, asked2 = self.asked(54), self.said(minutes_ago=53), self.asked(52)
         self.session(idle_min=51, rows=[asked1])
         self.idle()  # failure 1: landed, nobody wrote, same process still on the same id
-        self.session(idle_min=51, rows=[asked1, words])
+        self.session(idle_min=50.9, rows=[asked1, words])
         self.idle()
         self.assertEqual(len(self.typed()), 4, "the user wrote: second request")
-        self.session(idle_min=51, rows=[asked1, words, asked2])
+        self.session(idle_min=50.8, rows=[asked1, words, asked2])
         self.idle()  # failure 2
         self.assertEqual(self.mark()["fails"], 2)
         self.assertTrue(self.mark()["gave_up"])
-        for _ in range(2):  # the user writes again and leaves, twice: this session is left alone
-            self.session(idle_min=51, rows=[asked1, words, asked2, self.said("and now?", minutes_ago=51.5)])
+        for n in range(2):  # the user writes again and leaves, twice: this session is left alone
+            self.session(idle_min=50.7 - n / 10, rows=[asked1, words, asked2, self.said("and now?", minutes_ago=51.5)])
             r = self.idle("--only", SID_A)
             self.assertIn("gave up on this session", r.stdout)
         self.assertEqual(len(self.typed()), 4, "no third request")
@@ -2658,7 +2676,7 @@ class IdleTrigger(Base):
         rows = []
         for n in range(1, 4):  # three more hours: each time the user wrote after the request
             rows += [self.asked(60 - 2 * n), self.said(f"reply {n}", minutes_ago=59 - 2 * n)]
-            self.session(idle_min=51, rows=rows)
+            self.session(idle_min=51 - n / 10, rows=rows)
             self.idle()
             self.assertEqual(len(self.typed()), 2 + 2 * n)
         self.assertNotIn("gave-up", self.log_text())
@@ -2680,7 +2698,7 @@ class IdleTrigger(Base):
         m = self.mark()
         self.assertEqual(("fails" in m, "gave_up" in m, m["asked_pid"]), (False, False, self.PANE_PID))
         # The user works in the copy, then leaves: now it is asked.
-        self.session(idle_min=51, rows=[self.asked(), self.said()])
+        self.session(idle_min=50.9, rows=[self.asked(), self.said()])
         self.idle(FAKE_TMUX_PANES=f"{other} %8")
         typed = self.typed()
         self.assertEqual((len(typed), typed[2][:3]), (4, ["send-keys", "-t", "%8"]))
@@ -2726,21 +2744,22 @@ class IdleTrigger(Base):
     def test_agents_not_asked_when_nothing_is_in_the_window(self):
         self.session(idle_min=20)
         self.idle()
+        self.live(SID_B)
         self.session(idle_min=200)
         self.idle()
-        self.assertEqual(self.agents_calls(), 0)
+        self.assertEqual(self.agents_calls(), 0, "past the window, and its session ended")
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
-    def test_agents_asked_twice_per_send(self):
+    def test_agents_asked_three_times_per_send(self):
         self.session()
         self.idle()
         self.assertEqual(len(self.typed()), 2)
-        self.assertEqual(self.agents_calls(), 2, "once to list, once right before Enter")
+        self.assertEqual(self.agents_calls(), 3, "to list, right before typing, right before Enter")
 
     def test_window_never_reaches_60_minutes(self):
         self.session(idle_min=60.5)
         r = self.idle("--only", SID_A, SAVE_CLEAR_IDLE_MINUTES="55")  # 55 + 8 would reach 63
-        self.assertIn("outside 55-59", r.stdout)
+        self.assertIn("past the window (55-59)", r.stdout)
         self.assertEqual(self.typed(), [])
         r = self.idle("--only", SID_A, SAVE_CLEAR_IDLE_MINUTES="59")
         self.assertIn("leaves no window", r.stdout)
@@ -2787,6 +2806,298 @@ class IdleTrigger(Base):
             self.assertTrue(is_terminal_reply(yes), yes)
         for no in ["", "half-written idea", "5c", "12;40R please", "?64;1;2c and more", "c", ">64", "hello?64;1c"]:
             self.assertFalse(is_terminal_reply(no), no)
+
+    # ----- the clock: only messages count -----
+    def add_rows(self, *rows, file_idle_min=None):
+        p = os.path.join(self.projects, "-tmp-project", SID_A + ".jsonl")
+        with open(p, "a") as f:
+            f.write("".join(json.dumps(row) + "\n" for row in rows))
+        if file_idle_min is not None:
+            t = time.time() - file_idle_min * 60
+            os.utime(p, (t, t))
+        return p
+
+    def live(self, sid=SID_A, status="idle"):
+        """Claude Code's own session file, with the process id of a live process (this test)."""
+        d = self.env["SAVE_CLEAR_SESSIONS_DIR"]
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{self.PANE_PID}.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": sid, "kind": "interactive", "status": status}, f)
+
+    BOOKKEEPING = ({"type": "last-prompt", "lastPrompt": "x"}, {"type": "data-flow-records", "records": []},
+                   {"type": "system", "subtype": "away_summary"}, {"type": "bridge-session"})
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_bookkeeping_writes_do_not_reset_the_clock_or_start_a_new_stretch(self):
+        self.session(idle_min=51)
+        self.add_rows(*[dict(r, timestamp=self.at(1)) for r in self.BOOKKEEPING], file_idle_min=0)
+        self.idle()
+        self.assertEqual(len(self.typed()), 2, "the last message is 51 min old, whatever the file's time says")
+        self.assertIn("idle for 51 min", self.typed()[0][4])
+        self.add_rows(*self.BOOKKEEPING, file_idle_min=0)
+        self.idle()
+        self.assertEqual(len(self.typed()), 2, "the same stretch: not asked twice")
+
+    def test_a_skip_is_logged_once_per_stretch_whatever_is_written_to_the_file(self):
+        self.session(tokens=30000, idle_min=51)
+        for _ in range(3):
+            self.idle()
+            self.add_rows(*self.BOOKKEEPING, file_idle_min=0)
+        self.assertEqual(self.log_text().count("context below"), 1)
+
+    def test_a_compaction_restarts_the_clock_and_the_size(self):
+        self.session(tokens=300000, idle_min=55)
+        self.add_rows({"type": "system", "subtype": "compact_boundary", "timestamp": self.at(51),
+                       "compactMetadata": {"trigger": "auto", "postTokens": 25000}}, file_idle_min=0)
+        r = self.idle("--dry-run").stdout
+        self.assertIn("context below 80000", r)
+        self.assertIn('"idle_min": 51', r)
+
+    def test_a_local_command_does_not_restart_the_clock(self):
+        self.session(idle_min=51)
+        self.add_rows(self.said("<command-name>/rename</command-name>", minutes_ago=5),
+                      self.said("<system-reminder>\nThe user named this session</system-reminder>", minutes_ago=5, isMeta=True), file_idle_min=5)
+        self.assertIn('"idle_min": 51', self.idle("--dry-run").stdout)
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_waits_for_a_session_that_is_about_to_reach_the_limit(self):
+        self.session(idle_min=50 - 3 / 60)  # due in 3 s; timestamps have whole seconds
+        r = self.idle(SAVE_CLEAR_IDLE_LOOKAHEAD="10")
+        self.assertEqual((r.returncode, len(self.typed())), (0, 2), r.stderr)
+        self.assertIn("idle for 50 min", self.typed()[0][4])
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_megabytes_of_bookkeeping_hide_nothing(self):
+        filler = [{"type": "data-flow-records", "records": "x" * 1000000}] * 9
+        self.first_send()
+        asked = self.asked()
+        self.session(idle_min=51, rows=[asked] + filler)
+        self.idle()
+        self.assertEqual(len(self.typed()), 2, "asked, and the user did nothing since")
+        self.session(idle_min=50.8, rows=[self.said()])
+        self.add_rows(*filler, file_idle_min=0)
+        self.idle()
+        self.assertEqual(len(self.typed()), 4, self.log_text())
+        self.assertIn('"ctx": 120000', self.log_text())
+
+    def test_an_unknown_context_size_is_not_a_small_one(self):
+        self.session(idle_min=51, tokens=10)
+        p = self.add_rows()
+        with open(p, "w") as f:
+            f.write(json.dumps(self.said(minutes_ago=51)) + "\n")
+        self.idle()
+        self.assertIn("the context size is not in the transcript", self.log_text())
+
+    # ----- no eligible session is skipped in silence -----
+    def test_sessions_missing_from_one_of_the_two_lists(self):
+        self.live(SID_B)  # a file for another session only: this one is still looked at
+        self.session(tokens=30000, idle_min=51)
+        self.idle()
+        self.assertIn("context below", self.log_text())
+        self.live(SID_A)  # its file says it runs, `claude agents` does not list it
+        self.set_agents(sid=SID_B)
+        self.session(idle_min=50.5)
+        self.idle()
+        self.idle()
+        self.assertEqual(self.log_text().count("does not list this session"), 1)
+
+    def test_past_the_window_is_logged_once(self):
+        for files in (False, True):
+            with self.subTest(session_files=files):
+                shutil.rmtree(self.state, ignore_errors=True)
+                if files:
+                    self.live()
+                self.session(idle_min=90)
+                self.idle()
+                n = self.agents_calls()
+                self.idle()
+                self.assertEqual(self.log_text().count("past the window (50-58)"), 1)
+                self.assertEqual(self.agents_calls(), n, "nothing more to ask")
+        self.assertEqual(self.typed(), [])
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_every_process_of_a_session_is_looked_at(self):
+        with open(self.agents_file, "w") as f:  # the same session in a plain terminal and in a tmux pane
+            json.dump([{"kind": "interactive", "pid": pid, "sessionId": SID_A, "status": "idle"} for pid in (4343, self.PANE_PID)], f)
+        self.session(idle_min=51)
+        self.idle()
+        self.assertEqual(len(self.typed()), 2, self.log_text())
+
+    # ----- work in progress -----
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_silent_background_shell_does_not_block(self):
+        self.live(status="shell")
+        self.set_agents(status="busy")  # what `claude agents` says for it
+        self.session(idle_min=51)
+        self.idle()
+        self.assertEqual(len(self.typed()), 2, self.log_text())
+
+    def test_a_message_just_queued_restarts_the_clock(self):
+        self.session(idle_min=51)
+        self.add_rows({"type": "queue-operation", "operation": "enqueue", "timestamp": self.at(1), "content": "wait"})
+        self.assertIn("idle 1 min", self.idle("--only", SID_A).stdout)
+        self.assertEqual(self.typed(), [])
+
+    def test_states_that_are_not_free_are_logged_once(self):
+        for status, why in (("busy", "a turn is running"), ("starting", "does not know"), ("waiting", "a dialog is open")):
+            with self.subTest(status):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.set_agents(status=status)
+                self.session(idle_min=51)
+                self.idle()
+                self.idle()
+                self.assertEqual(self.log_text().count(why), 1)
+        self.assertEqual(self.typed(), [])
+
+    @unittest.skipIf(sys.platform == "win32", "needs os.getuid")
+    def test_growing_background_output_holds_only_its_own_session(self):
+        for sid, n in ((SID_A, 0), (SID_B, 2)):
+            with self.subTest(sid):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.session(idle_min=51)
+                tasks = os.path.join(self.t, f"claude-{os.getuid()}", "-tmp-project", sid, "tasks")
+                os.makedirs(tasks)
+                with open(os.path.join(tasks, "b1.output"), "w") as f:
+                    f.write("tick\n")
+                self.idle(TMPDIR=self.t)
+                self.assertEqual((len(self.typed()), "still writing output" in self.log_text()), (n, not n))
+                shutil.rmtree(os.path.join(self.t, f"claude-{os.getuid()}"))
+
+    def test_a_subagent_that_did_not_report_holds_however_silent(self):
+        for name, meta, silent_min in (("writing", {}, 0), ("silent", {}, 45), ("no file", None, 0)):
+            for status in ("busy", "idle"):
+                with self.subTest(name, status=status):
+                    shutil.rmtree(self.state, ignore_errors=True)
+                    self.set_agents(status=status)
+                    tp = self.session(idle_min=51)
+                    self.add_rows({"type": "system", "subtype": "turn_duration", "pendingBackgroundAgentCount": 1, "timestamp": self.at(51)},
+                                  *([self.said("<system-reminder>renamed</system-reminder>", minutes_ago=2, isMeta=True)] if status == "idle" else []))
+                    folder = os.path.join(tp[:-len(".jsonl")], "subagents")
+                    shutil.rmtree(folder, ignore_errors=True)
+                    if meta is not None:
+                        os.makedirs(folder)
+                        for n, body in (("agent-a1.meta.json", {"requestShape": "background", "description": "PRIVATE"}), ("agent-a1.jsonl", {})):
+                            with open(os.path.join(folder, n), "w") as f:
+                                json.dump(body, f)
+                            t = time.time() - silent_min * 60
+                            os.utime(os.path.join(folder, n), (t, t))
+                    self.idle()
+                    self.idle()
+                    self.assertEqual(self.typed(), [])
+                    self.assertEqual(self.log_text().count("1 subagent(s) did not report yet"), 1, self.log_text())
+                    self.assertNotIn("PRIVATE", self.log_text())
+
+    # ----- drafts, and what changes between the look and the key: on the input box of tests/fake_tmux.py -----
+    def box(self, **v):
+        with open(os.path.join(self.t, "tui.json"), "w") as f:
+            json.dump(dict({"prompt": "", "stash": None, "dialog": None}, **v), f)
+
+    def tui(self):
+        return json.loads(read_text(os.path.join(self.t, "tui.json")))
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_any_draft_is_left_alone_logged_and_told_once(self):
+        for name, v in (("plain", {"prompt": "SECRET"}), ("first rows blank", {"prompt": "\n\nSECRET"}),
+                        ("only blank rows on the screen", {"prompt": "SECRET\n\n", "rows": 2}),
+                        ("stashed", {"stash": "SECRET"})):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                out = self.notify_file()
+                if os.path.exists(out):
+                    os.unlink(out)
+                self.session(idle_min=51)
+                self.box(**v)
+                before = self.tui()
+                self.idle()
+                self.idle()
+                self.assertEqual(self.tui(), before, "no key at all")
+                self.assertEqual(self.typed(), [])
+                self.assertEqual(self.log_text().count('"skipped"'), 1)
+                self.assertEqual(len(read_text(out).splitlines()), 1)
+                self.assertNotIn("SECRET", self.log_text() + read_text(out))
+                self.box()
+                self.idle()
+                self.assertEqual(len(self.tui()["submitted"]), 1, "the draft is gone: the next run asks")
+                os.unlink(os.path.join(self.t, "tmux-calls.jsonl"))
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_text_typed_by_the_user_meanwhile_is_neither_sent_nor_logged(self):
+        self.session(idle_min=51)
+        self.box(intrude=" SECRET")
+        out = self.notify_file()
+        self.idle()
+        self.assertEqual(len(read_text(out).splitlines()), 1, "text was left in the prompt: the user hears about it")
+        self.assertNotIn("submitted", self.tui())
+        self.assertTrue(self.tui()["prompt"].endswith(" SECRET"))
+        self.assertNotIn("SECRET", self.log_text())
+
+    def during_call(self, n, action):
+        """Python source `action` runs inside the n-th `claude agents` call."""
+        with open(self.env["SAVE_CLEAR_CLAUDE"], "a") as f:
+            f.write(f"import json, time\nif n == {n}:\n    {action}\n")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_a_new_message_during_the_checks_stops_the_request(self):
+        for n, keys in ((1, 0), (2, 0), (3, 2)):  # listing; right before typing; right before Enter (typed, then erased)
+            with self.subTest(call=n):
+                self.tearDown()
+                self.setUp()
+                p = self.session(idle_min=51)
+                self.during_call(n, f"open({p!r}, 'a').write(json.dumps({self.said(minutes_ago=0)!r}) + '\\n')")
+                self.box()
+                self.idle()
+                self.assertEqual((len(self.typed()), self.tui()["prompt"]), (keys, ""))
+                self.assertNotIn("submitted", self.tui())
+                self.assertIn("the conversation moved on", self.log_text())
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_someone_at_the_keyboard_is_left_alone(self):
+        self.session(idle_min=51)
+        self.idle(FAKE_TMUX_CLIENT_ACTIVITY=int(time.time()) - 5)
+        self.assertEqual(self.typed(), [])
+        self.assertIn("someone is using the terminal", self.log_text())
+        self.idle(FAKE_TMUX_CLIENT_ACTIVITY=int(time.time()) - 600)
+        self.assertEqual(len(self.typed()), 2, "the next run asks")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_no_key_after_the_pane_is_not_ours(self):
+        for name, change in (("another session", {"sid": SID_B}), ("a dialog", {"status": "waiting"}), ("unknown", {"status": "starting"})):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.session(idle_min=51)
+                self.box()
+                self.set_agents(later=True, **change)
+                self.idle()
+                self.assertEqual(len(self.typed()), 1, "typed once, then no Enter and no Backspace")
+                self.assertIn("Enter not sent", self.log_text())
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_a_pane_too_small_to_check_the_request_gets_no_key(self):
+        sys.path.insert(0, os.path.join(ROOT, "lib"))
+        from common import prompt_block
+        line = "\u2500" * 40
+        small = "\x1b[0m\n" + line + "\n\u276f \n" + line + "\n  auto mode on\n" + "\n" * 8
+        self.assertEqual(prompt_block(small), "")
+        with open(os.path.join(self.t, "screen.txt"), "w", encoding="utf-8") as f:
+            f.write(small)
+        self.session(idle_min=51)
+        self.idle()
+        self.assertEqual(self.typed(), [])
+        self.assertIn("too small", self.log_text())
+
+    @unittest.skipIf(sys.platform == "win32", "no POSIX permissions")
+    def test_the_log_is_private_also_when_it_was_not(self):
+        os.makedirs(self.state)
+        p = os.path.join(self.state, "save-clear.log")
+        open(p, "w").close()
+        os.chmod(p, 0o644)
+        self.session(tokens=30000)
+        for _ in range(2):
+            self.idle()
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+            os.unlink(p)
+            self.session(tokens=30000, idle_min=54)
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_pane_running_another_session_is_not_typed_into(self):
@@ -3426,9 +3737,9 @@ class Subagents(Base):
         screen = "\n".join(["\u276f old message in the history", b, "\u276f /clear", b,
                              "  \u276f /clear        Start a new session with empty context",
                              "    /save-clear:save-clear   (save-clear) End-of-session ritual"])
-        self.assertEqual(self.common(f"common.prompt_block({screen!r}) + '|' + common.prompt_text({screen!r})"),
-                         "/clear|/clear")
-        self.assertEqual(self.common("common.prompt_text('\\x1b[0m\\n\u276f draft\\n')"), "draft", "old layout")
+        self.assertEqual(self.common(f"common.prompt_block({screen!r}) + '|' + str(common.prompt_is({screen!r}, '/clear'))"),
+                         "/clear|True")
+        self.assertEqual(self.common("common.prompt_block('\\x1b[0m\\n\u276f draft\\n')"), "draft", "old layout")
 
     def test_stop_tasks_instruction_never_includes_subagents(self):
         self.assertIn("Never stop a subagent", self.common("common.stop_tasks_instruction('Now,')"))
@@ -4625,7 +4936,7 @@ LOAD = ("import importlib.machinery, importlib.util, json, os, sys\n"
         "    return m\n")
 
 DIALOG = (" ☐ save-clear\n"
-          "Clear the conversation now? It goes ahead by itself in 6 s.\n"
+          "Clear the conversation now? It goes ahead by itself in 6 s (0.2 0.3 0.4 3 5).\n"
           "❯ 1. Go ahead\n"
           "     Clear now.\n"
           "  2. Wait\n"
@@ -4634,6 +4945,18 @@ DIALOG = (" ☐ save-clear\n"
           "────────────────────────────\n"
           "  4. Chat about this\n"
           "Enter to select · ↑/↓ to navigate · Esc to cancel\n")
+
+
+def asking(t, question=DIALOG.splitlines()[1], options=("Go ahead", "Wait"), header="save-clear", **more):
+    """Write the transcript of test t's session: its newest message is the call of AskUserQuestion for DIALOG."""
+    cfg = os.path.join(t.t, "config")
+    os.makedirs(os.path.join(cfg, "projects", "p"), exist_ok=True)
+    t.env["CLAUDE_CONFIG_DIR"] = cfg
+    q = {"question": question, "header": header, "options": [{"label": o} for o in options]}
+    rows = [human("save-clear", -5), {"type": "assistant", "timestamp": iso(), "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "AskUserQuestion", "input": {"questions": [q]}}]}}, {"type": "last-prompt"}]
+    with open(os.path.join(cfg, "projects", "p", SID_A + ".jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in rows + list(more.get("then", ()))))
 
 
 class CheckRetry(Base):
@@ -4729,7 +5052,7 @@ class ConfirmBeforeClear(Base):
         self.assertIn("confirm: 6 s", out)
         self.assertNotIn("end the turn now with one short line", out)
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_clear_needs_link(self):
@@ -4773,7 +5096,7 @@ class ConfirmBeforeClear(Base):
         self.assertNotIn("end the turn now with one short line", out, "the question comes first")
         self.assertTrue(os.path.exists(self.flag_path(f"clear/{SID_A}.json")), "armed: 'go ahead' needs nothing else")
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
 
     def test_an_old_installed_copy_starts_the_newest_confirm_helper(self):
         # A long session keeps the copy it started with (15/12: 0.28.1), whose helper did not know Claude
@@ -4861,9 +5184,10 @@ class ConfirmHelper(Base):
             f.write(text)
 
     def helper(self, secs, **env):
+        asking(self)
         e = dict(self.env, SAVE_CLEAR_CONFIRM_POLL="0.05")
         e.update({k: str(v) for k, v in env.items()})
-        return subprocess.Popen([PY, os.path.join(ROOT, "bin", "save-clear-confirm"), "%7", str(secs)],
+        return subprocess.Popen([PY, os.path.join(ROOT, "bin", "save-clear-confirm"), "%7", str(secs), SID_A],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e, cwd=self.proj)
 
     def done(self, p):
@@ -5009,6 +5333,171 @@ class ConfirmHelper(Base):
         self.done(new)
         self.assertEqual(self.enters(), 1, "one Enter, from the newer helper")
         self.assertIn("a newer helper watches this pane", self.logged())
+
+
+class DraftDuringTheClear(Base):
+    """Text in the prompt, or another dialog, while the helpers press keys (input box of tests/fake_tmux.py)."""
+    PID = 4242
+    ASKS = "Save and clear now? It goes ahead by itself in 0.3 s."
+    QUESTION = ["  Ask \u00b7 save-clear", "", "  " + ASKS, "  \u276f 1. go ahead", "       saves, then clears", "    2. wait", "    3. Type something else"]
+    PERMISSION = ["  Bash command", "  rm -rf build", "  Do you want to proceed?", "  \u276f 1. Yes", "    2. No"]
+
+    box, tui = IdleTrigger.box, IdleTrigger.tui
+
+    def log_text(self):
+        return read_text(os.path.join(self.state, "save-clear.log"))
+
+    def confirm(self, *sid, **asked):
+        asking(self, **dict({"question": self.ASKS, "options": ("go ahead", "wait")}, **asked))
+        return self.run_py("bin/save-clear-confirm", ["%7", "0.3", *(sid or [SID_A])], SAVE_CLEAR_CONFIRM_POLL="0.05",
+                           SAVE_CLEAR_CONFIRM_APPEAR="0.5")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_the_question_is_answered_only_when_enter_answers_it(self):
+        for name, v, answered in (
+                ("question alone", {}, True),
+                ("draft", {"prompt": "SECRET"}, False),  # Claude Code keeps the keyboard in the prompt (seen live)
+                ("draft with only blank rows on the screen", {"prompt": "SECRET\n\n", "rows": 2}, False),
+                ("second option selected", {"dialog": [ln.replace("\u276f 1", "  1").replace("  2", "\u276f 2") for ln in self.QUESTION]}, False),
+                ("a permission prompt below it", {"above": self.QUESTION + [""] * 20, "dialog": self.PERMISSION}, False),
+                ("one without numbers", {"above": self.QUESTION + [""] * 20, "dialog": ["  Trust this?", "  \u276f Yes", "    No"]}, False)):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.box(**dict({"dialog": self.QUESTION}, **v))
+                before = self.tui()
+                self.assertEqual(self.confirm().returncode, 0)
+                if answered:
+                    self.assertTrue(self.tui().get("answered"))
+                else:
+                    self.assertEqual(self.tui(), before)
+                    self.assertIn("nothing pressed", self.log_text())
+                self.assertNotIn("SECRET", self.log_text())
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_only_the_question_in_the_transcript_is_answered(self):
+        delete = ["  Ask \u00b7 save-clear", "  Delete the project?", "  \u276f 1. Yes", "    2. No"]
+        named = ["  Bash command", "  save-clear", "  Do you want to proceed?", "  \u276f 1. Yes", "    2. No"]
+        answer = {"type": "user", "timestamp": iso(), "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "x"}]}}
+        bash = {"type": "assistant", "timestamp": iso(), "message": {"content": [{"type": "tool_use", "id": "t2", "name": "Bash", "input": {}}]}}
+        for name, dialog, asked, pressed in (
+                ("ours", self.QUESTION, {}, True),
+                ("a Bash prompt with our name in the command", named, {}, False),
+                ("a Bash prompt, and the transcript says so", named, {"then": [answer, bash]}, False),
+                ("our question was already answered", self.QUESTION, {"then": [answer]}, False),
+                ("another question with our header", delete, {"question": "Delete the project?", "options": ("Yes", "No")}, False),
+                ("another question on the screen", delete, {}, False),
+                ("other options", self.QUESTION, {"options": ("delete", "wait")}, False)):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.box(dialog=dialog)
+                out = IdleTrigger.notify_file(self)
+                if os.path.exists(out):
+                    os.unlink(out)
+                self.assertEqual(self.confirm(**asked).returncode, 0)
+                self.assertEqual(bool(self.tui().get("answered")), pressed, self.log_text())
+                self.assertEqual(len(read_text(out).splitlines()), 0 if pressed else 1, "told once")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_an_older_save_clear_does_not_pass_the_session(self):
+        d = self.env["SAVE_CLEAR_SESSIONS_DIR"]
+        os.makedirs(d)
+        for pane, pressed in (("%77", False), ("%7", True)):
+            with open(os.path.join(d, "1.json"), "w") as f:
+                json.dump({"pid": os.getpid(), "sessionId": SID_A, "tmux": "main:@1." + pane}, f)
+            self.box(dialog=self.QUESTION)
+            asking(self, question=self.ASKS, options=("go ahead", "wait"))
+            self.run_py("bin/save-clear-confirm", ["%7", "0.3"], SAVE_CLEAR_CONFIRM_POLL="0.05")
+            self.assertEqual(bool(self.tui().get("answered")), pressed)
+
+    def send(self, status="idle"):
+        fake = os.path.join(self.t, "claude-agents")
+        with open(fake, "w") as f:  # the process moves to a new session id once /clear was submitted
+            f.write(f"#!{PY}\nimport json\nt = json.load(open({os.path.join(self.t, 'tui.json')!r}))\n"
+                    f"sid = {SID_NEW!r} if '/clear' in t.get('submitted', []) else {SID_A!r}\n"
+                    f"print(json.dumps([{{'kind': 'interactive', 'pid': {self.PID}, 'sessionId': sid, 'status': {status!r}}}]))\n")
+        os.chmod(fake, 0o755)
+        d = self.env["SAVE_CLEAR_SESSIONS_DIR"]
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f"{self.PID}.json"), "w") as f:  # a silent background shell
+            json.dump({"sessionId": SID_A, "status": "shell"}, f)
+        flag = json.dumps({"session_id": SID_A, "mode": "tmux", "target": "%7", "ts": int(time.time() * 1000)})
+        return self.run_py("bin/save-clear-send", ["tmux", "%7", SID_A, flag, ""], SAVE_CLEAR_CLAUDE=fake,
+                           SAVE_CLEAR_START_DELAY="0", FAKE_TMUX_PANES=f"{self.PID} %7", SAVE_CLEAR_MAX_WAIT="1")
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_the_clear_never_submits_a_draft_or_logs_it(self):
+        for name, v in (("plain", {"prompt": "SECRET"}), ("first rows blank", {"prompt": "\n\nSECRET"}),
+                        ("only blank rows on the screen", {"prompt": "SECRET\n\n", "rows": 2}),
+                        ("typed meanwhile", {"intrude": " SECRET"}),
+                        ("under a table", {"above": ["\u2502 column 1          \u2502 column 2"] * 15, "prompt": " " * 18 + "SECRET\n"}),
+                        ("after something like a terminal reply", {"prompt": "12;40R\nSECRET"}),
+                        ("blank row, reply, text", {"prompt": "\n12;40R\nSECRET"}),
+                        ("only new lines", {"prompt": "\n\n"})):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                self.box(**v)
+                self.send()
+                self.assertNotIn("submitted", self.tui())
+                self.assertNotIn("SECRET", self.log_text())
+                if "intrude" not in v:
+                    self.assertEqual(self.tui()["prompt"], v["prompt"], "no key at all")
+
+    def resume(self, message, changes="", **v):
+        """The resume request after a manual /clear. changes: Python run inside each `claude agents` call, v = tui.json."""
+        fake = os.path.join(self.t, "claude-agents")
+        p = os.path.join(self.t, "tui.json")
+        with open(fake, "w") as f:
+            f.write(f"#!{PY}\nimport json\np = {p!r}\nv = json.load(open(p))\n{changes or 'pass'}\n"
+                    f"print(json.dumps([{{'kind': 'interactive', 'pid': {self.PID}, 'sessionId': {SID_A!r}, 'status': 'idle'}}]))\n")
+        os.chmod(fake, 0o755)
+        self.box(**v)
+        out = IdleTrigger.notify_file(self)
+        flag = json.dumps({"ts": int(time.time() * 1000) - 50000, "resume": True, "followup": True})
+        self.run_py("bin/save-clear-send", ["tmux", "%7", SID_A, flag, ""], SAVE_CLEAR_CLAUDE=fake,
+                    SAVE_CLEAR_START_DELAY="0", FAKE_TMUX_PANES=f"{self.PID} %7", SAVE_CLEAR_RESUME_MESSAGE=message)
+        return self.tui(), self.log_text() + read_text(out)
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_enter_is_never_pressed_twice_for_the_resume_request(self):
+        t, log = self.resume("go on", stash="go on")
+        self.assertEqual((t["submitted"], t["prompt"]), (["go on"], "go on"), "the user's own draft, back from the stash")
+        self.assertIn("left for the user", log)
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_enter_needs_the_typed_text_to_the_letter_and_nothing_is_quoted(self):
+        for name, change, v in (("other spaces", "if v['prompt']: v['prompt'] = 'S E C R E T task info'; json.dump(v, open(p, 'w'))", {}),
+                                ("more text", "", {"intrude": " private"}), ("a new line", "", {"intrude": "\n"})):
+            with self.subTest(name):
+                shutil.rmtree(self.state, ignore_errors=True)
+                t, log = self.resume("SECRET task info", change, **v)
+                self.assertNotIn("submitted", t)
+                self.assertIn("Enter not sent", log)
+                for word in ("SECRET", "S E C", "private"):
+                    self.assertNotIn(word, log)
+
+    @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
+    def test_a_silent_background_shell_does_not_hold_the_clear(self):
+        self.box()
+        self.send(status="busy")  # what `claude agents` says for it
+        self.assertEqual(self.tui()["submitted"][0], "/clear", self.log_text())
+
+    def test_the_input_box_is_read_beside_a_side_pane(self):
+        sys.path.insert(0, os.path.join(ROOT, "lib"))
+        from common import prompt_block
+        rows = ["\u23fa earlier", "", "\u2500" * 40, "\u276f first line", "", "  third line", "\u2500" * 40, "  auto mode on"]
+        screen = "\x1b[0m" + "\n".join(r.ljust(40) + "\u2502 A12 note" for r in rows)
+        self.assertEqual(prompt_block(screen), "first line third line")
+        hint = screen.replace("first line", "\x1b[2mTry this\x1b[0m  ").replace("third line", "          ")
+        self.assertEqual(prompt_block(hint), "")
+        # as 2.1.358 draws it: the panel stops above the box, which is as wide as the window
+        chat = ["some reply".ljust(40) + "\u2502 A12 note"] * 20
+        box = ["\u2500" * 50 + " name \u2500", "\u276f\u00a0", "\u2500" * 57, "  auto mode on"]
+        self.assertEqual(prompt_block("\n".join(chat + box)), "")
+        box[1] = "\u276f " + " " * 45 + "text under the panel"
+        self.assertEqual(prompt_block("\n".join(chat + box)), "text under the panel")
+        # a border in the text rows only is the user's text
+        box[1] = "\u276f ".ljust(40) + "\u2502 mine"
+        self.assertIn("mine", prompt_block("\n".join(chat + box)))
 
 
 def text_reply(text, offset_s=0):
@@ -5247,7 +5736,7 @@ class NotWhileReading(Base):
         self.assertIn("do NOT arm any clear, but still save", line)
         self.assertNotIn("save nothing", line)
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
         text, started = out["arm-clear"]
         self.assertIn("mode=tmux", text)
         self.assertNotIn("confirm:", text, "asked once, before the save")
