@@ -655,13 +655,15 @@ class QuotedRules(Base):
                         extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | p-12345678 | waiting\n")
         for status in ("**not** done", "not complete", "_never_ actually done", "maybe done", "done?", "pending",
                        "done _if_ approved", "**não** feito", "~~done~~", "❌", "in progress", "blocked on approval",
-                       "em andamento", "no se completó", "sin hacer", "**done**", "done — not tested on Windows",
+                       "em andamento", "no se completó", "sin hacer", "started — pending approval",
+                       "iniciado — aguardando aprovação", "awaiting approval", "TODO after approval", "WIP", "en progreso",
+                       "no se desplegó", "open", "done; PR #42 open", "**done**", "done — not tested on Windows",
                        "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
             with self.subTest(status=status):
                 s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
                                                  f'- p-12345678 "rerun tests": {status}\n')
                 self.ok(s)
-                self.assertEqual(self.read(s).count(DROPPED), 0 if status.startswith(("done,", "done —", "**done")) else 1 if "sem erros" in status else 2)
+                self.assertEqual(self.read(s).count(DROPPED), 0 if status.startswith(("done,", "done;", "done —", "**done")) else 1 if "sem erros" in status else 2)
 
     def test_button_answer_must_appear_outside_the_question(self):
         question = "Should I run Windows or Linux?"
@@ -682,7 +684,11 @@ class QuotedRules(Base):
 
     def test_a_rules_subheading_inside_the_requests_cuts_no_text(self):
         self.chat(SID_A, self.typed("send invoice"))
-        s = self.snap(requests=f'### Session rules\n- "never said" | {self.day} | u-00000009 | open',
+        for intro in ("- ", "Still pending:\n"):
+            self.rules_subheading(intro)
+
+    def rules_subheading(self, intro):
+        s = self.snap(requests=f'### Session rules\n{intro}"never said" | {self.day} | u-00000009 | open',
                       extra="- kept one\n- kept two\n## Findings\n- kept three\n")
         for _ in range(3):
             self.go(s)

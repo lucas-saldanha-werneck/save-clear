@@ -500,9 +500,9 @@ def lines_of(text, rx):
 def listed_lines(text):
     """(True, rule lines), (False, request lines). A "### Session rules" inside the requests holds requests: a line
     in both lists would be edited twice, and the second edit would cut other text."""
-    requests = lines_of(text, REQUESTS_RE)
-    taken = {start for start, _, _ in requests}
-    return (True, [i for i in lines_of(text, RULES_RE) if i[0] not in taken]), (False, requests)
+    inside = [sec.span(1) for sec in REQUESTS_RE.finditer(without_fences(text if text.endswith("\n") else text + "\n"))]
+    rules = [i for i in lines_of(text, RULES_RE) if not any(a <= i[0] < b for a, b in inside)]
+    return (True, rules), (False, lines_of(text, REQUESTS_RE))
 
 
 def parse_line(item, rule):
@@ -876,9 +876,9 @@ NEGATED = re.compile(
     r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
     r"|no (?:se |fue |esta |se ha )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
-DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|waiting|todo(?! \w)|"
-                   r"in progress|ongoing|blocked|unfinished|incomplete|open|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
-                   r"aguardando|em andamento|en curso|bloquead[oa]|abert[oa]|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b|[?\u274c]|~~|^\W*no\W*$")
+DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|(?:a)?waiting|todo(?! (?:list|hech|ok)\w*)|wip|"
+                   r"in progress|ongoing|blocked|unfinished|incomplete|started|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
+                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|(?:iniciad|comecad)[oa]|no se|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b|[?\u274c]|~~|^\W*(?:no|open|abert[oa])\W*$")
 
 
 def _positive(entry, subject, promise):
