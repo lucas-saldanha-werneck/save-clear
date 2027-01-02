@@ -9,7 +9,7 @@ Idle trigger:
 - Fix: the clock is the last message of the conversation (or a compaction), not the transcript file's time. Claude Code adds bookkeeping records to the file for hours, so an idle session looked active until Claude Code compacted it, and the same skip was logged again and again.
 - A run waits up to 105 seconds for a session that is about to reach the limit, so it acts on the minute.
 - Fix: a session with only silent background shells (a server, a listener) was skipped without a word, because `claude agents` calls it `busy`. The `/clear` helper knows the difference too.
-- A subagent that did not report yet holds the save, however long it has been silent. So does a dialog, a message of yours in the queue, output still being written, a key pressed in the last minute, or a status this version does not know.
+- A subagent that did not report yet holds the save, however long it has been silent. So does a dialog, output still being written, a key pressed in the last minute, or a status this version does not know.
 - Clock, work, keys and pane are checked again right before typing and right before Enter. Once the pane is not this session's any more, no key is sent, not even to erase.
 - A draft in the prompt (also one put aside with Ctrl+S) or an open dialog: no key is pressed, one notification per idle stretch.
 - Every session past the limit that is not asked gets one log line per reason and idle stretch. A session open in several processes is looked at in each of them.

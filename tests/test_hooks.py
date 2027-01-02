@@ -2932,13 +2932,11 @@ class IdleTrigger(Base):
         self.idle()
         self.assertEqual(len(self.typed()), 2, self.log_text())
 
-    def test_a_message_in_the_queue_holds(self):
+    def test_a_message_just_queued_restarts_the_clock(self):
         self.session(idle_min=51)
-        self.add_rows({"type": "queue-operation", "operation": "enqueue", "timestamp": self.at(0), "content": "SECRET wait"})
-        self.idle()
+        self.add_rows({"type": "queue-operation", "operation": "enqueue", "timestamp": self.at(1), "content": "wait"})
+        self.assertIn("idle 1 min", self.idle("--only", SID_A).stdout)
         self.assertEqual(self.typed(), [])
-        self.assertIn("waits in the queue", self.log_text())
-        self.assertNotIn("SECRET", self.log_text())
 
     def test_states_that_are_not_free_are_logged_once(self):
         for status, why in (("busy", "a turn is running"), ("starting", "does not know"), ("waiting", "a dialog is open")):

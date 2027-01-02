@@ -72,9 +72,9 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
-from common import (HOME, RESUME_MSG, STATE, _ts_ms, resume_msg, is_resume_text, ancestors, claude_bin,  # noqa: E402
+from common import (HOME, NOT_HUMAN, RESUME_MSG, STATE, _ts_ms, resume_msg, is_resume_text, ancestors, claude_bin,  # noqa: E402
                     clear_key, clear_path, draft_why, lines_back, log as _log, notify, now_ms,
-                    pending_subagents, prompt_block, prompt_box, prompt_is, ps_parents, queued_user_messages, read_json,
+                    pending_subagents, prompt_block, prompt_box, prompt_is, ps_parents, read_json,
                     session_status, sessions_dir, setting, short, subagents, tail_lines, terminal_reply_length, tmux_bin, turn_over, user_messages_since, write_json)
 
 try:
@@ -165,6 +165,11 @@ def _activity(d):
         c = (d.get("message") or {}).get("content")
         if d.get("isMeta") or (isinstance(c, str) and c.lstrip().startswith(LOCAL_STARTS)):
             return None  # /rename also leaves a reminder for the next turn
+    elif kind == "queue-operation":  # the user wrote, and Claude has not read it yet
+        c = d.get("content")
+        if d.get("operation") != "enqueue" or not isinstance(c, str) or not c.strip() or NOT_HUMAN.match(c.strip()) \
+                or c.startswith("<event "):
+            return None
     elif kind != "assistant" and not (kind == "system" and d.get("subtype") == "compact_boundary"):
         return None
     t = _ts_ms(d)
@@ -181,10 +186,10 @@ def main_record(line):
 
 
 def last_activity(tp):
-    """When the conversation last moved (s since the epoch): its newest user or assistant message, or a
+    """When the conversation last moved (s since the epoch): its newest user (also queued) or assistant message, or a
     compaction. 0 when it has none. Claude Code writes bookkeeping records (last-prompt, bridge-session,
     data-flow-records, away_summary...) for hours without any message."""
-    for line, _ in lines_back(tp, '"user"', '"assistant"', '"compact_boundary"'):
+    for line, _ in lines_back(tp, '"user"', '"assistant"', '"enqueue"', '"compact_boundary"'):
         try:
             t = _activity(json.loads(line))
         except Exception:
@@ -214,8 +219,6 @@ def at_work(ags, tp):
         return "dialog", "a dialog is open (a question or a permission prompt)"
     if not set(states) <= {"idle", "shell", "busy"}:
         return "status", "Claude Code reports a status this version does not know"
-    if queued_user_messages(tp):
-        return "queue", "a message from the user waits in the queue"
     if "busy" in states and not turn_over(tp)[0]:
         return "turn", "a turn is running"
     known = subagents(tp, sid)

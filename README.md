@@ -499,7 +499,7 @@ only saves you from re-sending a big context, not from a cache write. The idle t
 idle for `idle_minutes` (default 50), so the next time you come back the session holds a short
 summary instead of the big context.
 
-The clock is the last message of the conversation (yours or Claude's) or a compaction, not the time of the
+The clock is the last message of the conversation (yours, also a queued one, or Claude's) or a compaction, not the time of the
 transcript file: Claude Code keeps adding bookkeeping records to the file for hours. A run also looks 105
 seconds ahead and waits for a session that is about to reach the limit, so it acts on the minute.
 
@@ -526,7 +526,7 @@ only when all of these hold:
 - its last message is between `idle_minutes` and `idle_minutes` + 8 minutes old, and never more than 59.
   Later than that the cache is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or
   more there is no window and it logs an error and does nothing;
-- nothing is at work: no turn, no message of yours waiting in the queue, no background subagent that did not report yet (however long it has been
+- nothing is at work: no turn, no background subagent that did not report yet (however long it has been
   silent: silence does not prove that it stopped), and no background task of this conversation that wrote
   output in the last 10 minutes. A silent background shell (a server, a listener) does not count, although
   `claude agents` calls such a session `busy`;
