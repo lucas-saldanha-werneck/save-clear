@@ -13,6 +13,9 @@ It watches the pane. Once the question (header "save-clear", options 1 and 2) is
 - the dialog is gone: the user answered, in the terminal or from a phone;
 - the dialog changed: the user moved the selection or started to type an answer;
 - the question never showed up: Claude did not ask it;
+- text is in the prompt: Claude Code then keeps the keyboard there, and Enter would send that text instead of
+  answering (seen on 2.1.358);
+- the selection is not on the first option, or another dialog (a permission prompt) is below the question;
 - a newer helper watches the same pane.
 """
 import os
@@ -22,7 +25,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, tmux_bin  # noqa: E402
+from common import (CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, prompt_box,  # noqa: E402
+                    tmux_bin, without_side_pane)
 
 TMUX = tmux_bin() or "tmux"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -31,38 +35,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 HEADER = re.compile(r"[\W_]*(?:[A-Za-z]{1,12}\s*[\u00b7\u2022:|\-\u2013]\s*)?" + re.escape(CONFIRM_HEADER) + r"[\W_]*", re.I)
 OPTION = re.compile(r"^\W{0,4}(\d)\.\s+\S")
 SETTLE_S = 1.0    # the dialog can be drawn in more than one step: a change this early is not the user
-BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
-
-
-def without_side_pane(lines):
-    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
-
-    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so the
-    question's header row reads " ☐ save-clear   │? A154 ...". The border is the column where "│"
-    sits on most rows; a table or a box in the chat does not fill most rows."""
-    rows = [ln for ln in lines if ln.strip()]
-    if len(rows) < 4:
-        return lines
-    counts = {}
-    for ln in rows:
-        for c, ch in enumerate(ln):
-            if ch == BORDER and c >= 20:
-                counts[c] = counts.get(c, 0) + 1
-    if not counts:
-        return lines
-    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-    if n < len(rows) * 0.6:
-        return lines
-    out = []
-    for ln in lines:
-        cut = col
-        # a wide character (emoji) earlier on the row moves the border by a column or two
-        for c in range(max(0, col - 3), min(len(ln), col + 4)):
-            if ln[c] == BORDER:
-                cut = c
-                break
-        out.append(ln[:cut].rstrip())
-    return out
+SELECTED = re.compile(r"^\s{0,3}\u276f\s*(.*)")
 
 
 def num(name, default):
@@ -97,6 +70,19 @@ def dialog(text):
                 seen.add(m.group(1))
         if {"1", "2"} <= seen:
             return "\n".join(lines[i:last + 1])
+    return ""
+
+
+def enter_goes_elsewhere(text):
+    """Why Enter would not pick "go ahead" on this screen, or ''. `text` already shows the question."""
+    if prompt_box(text):  # drawn together with a question only when it holds text
+        return "text is in the prompt, and Enter would send it"
+    lines = without_side_pane([ANSI.sub("", ln).rstrip() for ln in text.splitlines()])
+    at = max(i for i, ln in enumerate(lines) if HEADER.fullmatch(ln))
+    marks = [m.group(1)[:2] for m in map(SELECTED.match, lines[at:]) if m]
+    options = [m.group(1) for m in map(OPTION.match, lines[at:]) if m]
+    if marks != ["1."] or len(set(options)) != len(options):
+        return "the first option is not the selected one, or another dialog is open"
     return ""
 
 
@@ -155,8 +141,15 @@ def main(argv):
                     log("the dialog changed (the user is answering): nothing pressed")
                     return 0
             elif now - since >= secs:
-                if dialog(screen(pane)) != shown or not mine():
+                if not mine():
+                    continue
+                last = screen(pane)  # nothing slow between this look and Enter
+                if dialog(last) != shown:
                     continue  # it changed in this very moment: look again
+                why = enter_goes_elsewhere(last)
+                if why:
+                    log(f"{why}: nothing pressed, the question waits for the user")
+                    return 0
                 subprocess.run([TMUX, "send-keys", "-t", pane, "Enter"], capture_output=True, timeout=10)
                 log(f"no answer in {secs:g} s: picked the first option (go ahead); "
                     f"the question was on the screen for {time.time() - first:.1f} s")

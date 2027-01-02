@@ -879,14 +879,20 @@ NEGATED = re.compile(
 # When unsure, keep the item: one that comes back is marked and seen, one that closes by mistake is silently lost.
 DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|needs work|(?:a)?waiting|wip|"
                    r"in progress|ongoing|blocked|unfinished|incomplete|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
-                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|no se|e[nm] process?o|(?:a|por|sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
+                   r"aguardando|em andamento|em aberto(?! d[eao]s?\b)|en abierto|e[mn] espera|e[mn] curso|en progreso|bloquead[oa]|no se|e[nm] process?o|(?:a|por|sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
                    r"|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa])\W*$"
-                   # "todo" is also "all" in Spanish and Portuguese: "todo listo", "todo o fluxo testado"
-                   r"|(?<!removed )\bto-?do\b(?! (?:list|hech|ok\b|bien|funcion|correct|en orden|verde|salio|(?:os?|el|lo|mundo|dia)\b))")
-# After a finished verb these say something else: "Verified that the tests still work".
+                   # "todo" is also "all" in Spanish and Portuguese: "todo listo", "hecho todo", "todo o fluxo testado"
+                   r"|(?<!removed )(?!(?:(?<=the )|(?<=my )|(?<=your )|(?<=a ))to-?do list\b)(?:(?<!hecho )|(?!to-?do\W*$))\bto-?do\b"
+                   r"(?! (?:list[oa]s?|hech\w*|ok|bien|funcion\w*|correct(?:[oa]s?|amente)|en orden|verde|salio|o|el|lo|mundo|dia)\b)")
+# After a finished verb STILL says something else ("Verified that the tests still work"), and RUNNING does not
+# ("Confirmed migration started and is still running").
+STILL_WORD = r"\b(?:still|remains|ainda|continua|segue|sigue|permanece) (?:esta )?"
 STILL = re.compile(
-    r"\b(?:(?:still|remains|ainda|continua|segue|sigue|permanece) (?:esta )?(?:open|abert|abiert|need|runn|work|fail|in\b|em\b|en\b|sem|sin)\w*|"
-    r"(?:started|starting|iniciad[oa]|comecad[oa]|comecei|iniciei|empezad[oa])(?!.*\b(?:success|sucesso|exito|ok)))\b")
+    STILL_WORD + r"work\w*|"
+    r"\b(?:started|starting|iniciad[oa]|comecad[oa]|comecei|iniciei|empezad[oa])(?!.*\b(?:success|sucesso|exito|ok))\b")
+RUNNING = re.compile(
+    STILL_WORD + r"(?:(?:open|abert|abiert|need|runn|fail|in\b|em\b|en\b|sem|sin)\w*"
+    r"|(?!working|passing|funcionando|passando|pasando)(?:\w+ing|\w+ndo(?:se)?)\b)")
 FINISHED = re.compile(r"^\W*(?:done|feito|hecho|verified|checked|confirmed|verifi(?:quei|cado|que)|confirm(?:ei|ado|e)|conferi(?:do)?)\b(?! if\b)")
 
 
@@ -897,7 +903,7 @@ def _positive(entry, subject, promise):
     status = status.replace(f'"{subject}"' if f'"{subject}"' in status else subject, " ", 1)
     status = re.sub(r"[*_`]+", "", re.sub(r'"[^"]*"', " ", status))
     first = next((c for c in re.split(r"[.,;:()]|\s-+\s", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
-    doubt = NEGATED.search(status) or DOUBT.search(first) or (STILL.search(first) and not FINISHED.search(first))
+    doubt = NEGATED.search(status) or DOUBT.search(first) or RUNNING.search(first) or (STILL.search(first) and not FINISHED.search(first))
     return not doubt and (not promise or bool(PROMISE_END.search(status)))
 
 

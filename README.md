@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml/badge.svg)](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml)
 [![License](https://img.shields.io/github/license/lucas-saldanha-werneck/save-clear)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.32.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.33.0-blue)](CHANGELOG.md)
 [![save-clear score](https://img.shields.io/badge/skill%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 [![plugin score](https://img.shields.io/badge/plugin%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 
@@ -366,6 +366,8 @@ save, as in 0.18.)
 - The helper presses nothing when the dialog is gone (you answered, in the terminal or from a phone)
   or changed (you moved the selection or started to type). It finds the dialog by its header,
   `save-clear`, and compares only the question block, so a clock elsewhere on the screen is ignored.
+- It also presses nothing with text in the prompt (Claude Code keeps the keyboard there, so Enter would send
+  that text), with the selection off the first option, or with another dialog on the screen.
 
 This works only in a terminal session running inside tmux. In the desktop app (and in a terminal
 without tmux) nothing can press a key for you, so there the clear works as before, with no question.
@@ -494,6 +496,10 @@ only saves you from re-sending a big context, not from a cache write. The idle t
 idle for `idle_minutes` (default 50), so the next time you come back the session holds a short
 summary instead of the big context.
 
+The clock is the last message of the conversation (yours or Claude's) or a compaction, not the time of the
+transcript file: Claude Code keeps adding bookkeeping records to the file for hours. A run also looks 105
+seconds ahead and waits for a session that is about to reach the limit, so it acts on the minute.
+
 It is opt-in. Turn it on once, from a clone of this repo or from the installed plugin folder:
 
 ```
@@ -506,8 +512,7 @@ On Linux the script prints a cron line for you to add; it changes nothing. The j
 folder you ran `install.sh` from, so run it again if that folder moves (a plugin update installs a
 new folder).
 
-Every run, `bin/save-clear-idle` asks `claude agents --json` for interactive, idle sessions and
-types this into a session's tmux pane:
+When a session reaches the limit, `bin/save-clear-idle` types this into its tmux pane:
 
 ```
 save-clear (automatic: session idle for 52 min, context 120k; saving before the prompt cache expires). Run the save-clear skill now in "save and clear" mode. ...
@@ -515,15 +520,18 @@ save-clear (automatic: session idle for 52 min, context 120k; saving before the 
 
 only when all of these hold:
 
-- nothing in the session changed (transcript, subagents, background task output) for between
-  `idle_minutes` and `idle_minutes` + 8 minutes, and never more than 59. Later than that the cache
-  is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or more there is no window
-  and it logs an error and does nothing;
+- its last message is between `idle_minutes` and `idle_minutes` + 8 minutes old, and never more than 59.
+  Later than that the cache is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or
+  more there is no window and it logs an error and does nothing;
+- nothing is at work: no turn, no background subagent that did not report yet (however long it has been
+  silent: silence does not prove that it stopped), and no background task of this conversation that wrote
+  output in the last 10 minutes. A silent background shell (a server, a listener) does not count, although
+  `claude agents` calls such a session `busy`;
 - the context is at least `idle_min_tokens` (default 80000);
 - the session has not armed its own `/clear`, and did not arm a resume in the last 15 minutes;
 - after an automatic resume, the context grew 40k tokens or more (a freshly resumed session is not
   saved again every hour);
-- it did not already act during this idle stretch (a stretch ends when the transcript changes). If
+- it did not already act during this idle stretch (a new message starts a new one). If
   it pressed Enter and the session wrote nothing at all, it logs `no-response` once and does not
   type again;
 - the session was not already asked with nothing from you after it. A session that was asked and
@@ -535,17 +543,25 @@ only when all of these hold:
   after it, and the same process is still on the same session id (a `/clear` gives a new id).
   After 2 of those it logs `gave-up`, runs your notify command once and leaves that session alone.
   A request you answered, or one typed into another pane of the same session, is not a failure;
-- the session runs in a tmux pane, that pane runs exactly this session, and the prompt is empty.
-  Right before Enter it checks again that the session is idle and the prompt holds exactly the typed
-  text. If not, it does not press Enter, erases its text if the prompt still holds exactly that, and
-  does not type again during that idle stretch.
+- the session runs in a tmux pane, that pane runs exactly this session, nobody pressed a key there in the
+  last minute, and the prompt is empty.
+
+It checks the clock, the work, the keys and the pane again right before typing and right before Enter, and then
+the prompt must hold exactly the typed text. If not, it does not press Enter and does not type again during
+that idle stretch. It erases its own text if the prompt still holds exactly that and the pane is still this
+session's; otherwise it sends no key at all.
+
+With a draft in the prompt (also one you put aside with `Ctrl+S`), an open question or a permission prompt, it
+presses nothing, runs your notify command once per idle stretch, and looks again in the next run.
+
+A session past the limit that is not asked gets one line in `save-clear.log` per reason and idle stretch.
 
 Sessions outside tmux (a plain terminal, iTerm2 without tmux, the desktop app, an IDE) are skipped:
 there is no safe way to check for an empty prompt there. Decisions go to `save-clear.log` with the
 tag `[idle]`. See what it would do right now with `bin/save-clear-idle --dry-run`.
 
-Most runs start no process: it looks at transcript times first and asks `claude agents --json` only
-when one is in the window. The job gets the `PATH` and `CLAUDE_CONFIG_DIR` (if set) of the shell you
+Most runs start no process: it reads the ends of the recent transcripts first and asks `claude agents --json`
+only when one is past the limit. The job gets the `PATH` and `CLAUDE_CONFIG_DIR` (if set) of the shell you
 ran `install.sh` from; if your sessions use another config folder, set it and run `install.sh` again
 (no transcripts found is logged once). The job's own errors go to `idle-job.log` in the state folder.
 On Linux, `--interval` must be whole minutes that divide the hour (60, 120, 180, 240, 300, 360, 600, 720,

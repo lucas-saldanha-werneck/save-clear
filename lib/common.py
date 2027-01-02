@@ -482,6 +482,24 @@ def claude_bin():
     return os.environ.get("SAVE_CLEAR_CLAUDE") or shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
 
 
+def sessions_dir():
+    """Where Claude Code keeps one <pid>.json per running session (sessionId, status...)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    return os.path.expanduser(os.environ.get("SAVE_CLEAR_SESSIONS_DIR") or os.path.join(base, "sessions"))
+
+
+def session_status(agent):
+    """The status of one `claude agents --json` entry: "idle", "busy", "waiting", or "shell".
+
+    "shell" = the turn is over and only background shells run (a server, a listener). `claude agents` calls
+    that "busy" (seen on 2.1.358); Claude Code's own session file tells the two apart."""
+    d = read_json(os.path.join(sessions_dir(), f"{agent.get('pid')}.json"))
+    if agent.get("status") == "busy" and isinstance(d, dict) and d.get("status") == "shell" \
+            and d.get("sessionId") == agent.get("sessionId"):
+        return "shell"
+    return str(agent.get("status") or "")
+
+
 def tmux_bin():
     found = shutil.which("tmux")
     if found:
@@ -497,9 +515,12 @@ def stamp():
 
 
 def log(tag, msg):
+    """One line in the log, readable by the user only. Never pass it text from a prompt or a message."""
     try:
         ensure_state()
-        with open(LOG, "a", encoding="utf-8") as f:
+        with open(os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a", encoding="utf-8") as f:
+            if os.name != "nt" and os.fstat(f.fileno()).st_mode & 0o077:  # made by a version before 0.33.0
+                os.chmod(LOG, 0o600)
             f.write(f"{stamp()} [{tag}] {msg}\n")
     except OSError:
         pass
@@ -750,6 +771,33 @@ def tail_lines(path, max_bytes=3 * 1024 * 1024):
         return []
 
 
+def lines_back(path, *probes):
+    """(line, bytes from its start to the end of the file) for each line that holds one of `probes`, newest first.
+    Reads the file in pieces from its end, so the caller stops as soon as it found what it wants, however much
+    bookkeeping was written after it."""
+    probes = [p.encode("utf8") for p in probes]
+    try:
+        f = open(path, "rb")
+    except (OSError, TypeError):
+        return
+    with f:
+        size = pos = f.seek(0, 2)
+        step, rest = 256 * 1024, b""
+        while pos > 0:
+            n = min(step, pos)
+            step = min(step * 2, 16 * 1024 * 1024)
+            pos -= n
+            f.seek(pos)
+            lines = (f.read(n) + rest).split(b"\n")
+            end = pos + sum(map(len, lines)) + len(lines) - 1
+            rest = lines.pop(0) if pos else b""
+            for line in reversed(lines):
+                start = end - len(line)
+                if any(p in line for p in probes):
+                    yield line.decode("utf8", "ignore"), size - start
+                end = start - 1
+
+
 def turn_over(transcript):
     """(ended, subagents): ended = the newest main-thread record is the turn's own end record
     (system/turn_duration), so no turn is running; subagents = background subagents it left running.
@@ -757,14 +805,14 @@ def turn_over(transcript):
     While background work runs (a subagent, or a run_in_background command, also one a subagent
     started), `claude agents --json` keeps saying "busy" although the turn ended and the prompt is
     empty (checked on 2.1.322). A newer user or assistant record = a new turn started."""
-    for line in reversed(tail_lines(transcript) if transcript else []):
+    for line, _ in lines_back(transcript, '"turn_duration"', '"user"', '"assistant"') if transcript else []:
         if '"timestamp"' not in line:
             continue
         try:
             d = json.loads(line)
         except Exception:
             continue
-        if d.get("isSidechain"):
+        if not isinstance(d, dict) or d.get("isSidechain"):
             continue
         if d.get("type") == "system" and d.get("subtype") == "turn_duration":
             try:
@@ -1285,8 +1333,9 @@ def drop_app_wait(session_id):
         return False
 
 
-def user_messages_since(transcript, since_ms):
-    """The user's own messages (typed or queued) in the transcript after since_ms.
+def user_messages_since(transcript, since_ms, lines=None):
+    """The user's own messages (typed or queued) in the transcript after since_ms. lines: the transcript's
+    lines since then, when the caller already has them (else its last 3 MB).
 
     Queued messages count from their `queue-operation` enqueue record, even before Claude reads them.
     A later `remove` with a reason other than absorbed_mid_turn (the user took it back) cancels it."""
@@ -1294,7 +1343,8 @@ def user_messages_since(transcript, since_ms):
     if not transcript:
         return out
     custom = resume_msg()
-    for line in tail_lines(transcript):
+    lines = tail_lines(transcript) if lines is None else lines
+    for line in lines:
         if '"queue-operation"' in line and '"remove"' in line:
             try:
                 d = json.loads(line)
@@ -1302,7 +1352,7 @@ def user_messages_since(transcript, since_ms):
                 continue
             if d.get("operation") == "remove" and d.get("reason") not in (None, "absorbed_mid_turn"):
                 cancelled.add(str(d.get("content") or "").strip())
-    for line in tail_lines(transcript):
+    for line in lines:
         if '"timestamp"' not in line:
             continue
         try:
@@ -1481,6 +1531,75 @@ def clean(line):
     return ANSI.sub("", DIM.sub("", line)).replace("\u00a0", " ")
 
 
+SIDE_BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
+
+
+def without_side_pane(lines, apply_to=None):
+    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
+
+    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so a row reads
+    " ☐ save-clear   │? A154 ...". The border is the column where "│" sits on most rows; a table or a box
+    in the chat does not fill most rows. apply_to: cut these lines (same columns) instead."""
+    target = lines if apply_to is None else apply_to
+    rows = [ln for ln in lines if ln.strip()]
+    if len(rows) < 4:
+        return target
+    counts = {}
+    for ln in rows:
+        for c, ch in enumerate(ln):
+            if ch == SIDE_BORDER and c >= 20:
+                counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return target
+    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if n < len(rows) * 0.6:
+        return target
+    out = []
+    for ln, t in zip(lines, target):
+        cut = col
+        # a wide character (emoji) earlier on the row moves the border by a column or two
+        for c in range(max(0, col - 3), min(len(ln), col + 4)):
+            if ln[c] == SIDE_BORDER:
+                cut = c
+                break
+        out.append(t[:cut].rstrip())
+    return out
+
+
+CLIPPED = "(more rows)"
+
+
+def prompt_box(text):
+    """The input box of current Claude Code: the rows between its two border lines, or None when the screen has
+    no such box (a dialog is open, or an older layout).
+
+    {"rows": [...], "width": n, "clipped": bool, "stashed": bool}. rows: the text, without the prompt sign and the dim hint.
+    clipped: a long text shows only some of its rows ("↑ 56 more" in the border). stashed: Claude Code says,
+    next to the box, that it holds a draft the user put aside with Ctrl+S."""
+    raw = (text or "").splitlines()
+    plain = [ANSI.sub("", ln).replace("\u00a0", " ") for ln in raw]
+    # dim text becomes spaces here, so the columns still match `plain`
+    solid = [ANSI.sub("", DIM.sub(lambda m: " " * len(ANSI.sub("", m.group(0))), ln)).replace("\u00a0", " ")
+             for ln in raw]
+    solid, plain = without_side_pane(plain, solid), without_side_pane(plain)
+    edges = [i for i, ln in enumerate(plain) if ln.startswith("\u2500" * 3)]
+    for top, bottom in reversed(list(zip(edges, edges[1:]))):
+        rows = solid[top + 1:bottom]
+        clipped = bool(re.search(r"[\u2191\u2193] \d+ more", plain[top] + plain[bottom]))
+        if rows and (clipped or rows[0].startswith("\u276f")):
+            rows[0] = rows[0][1:] if rows[0].startswith("\u276f") else rows[0]
+            around = plain[max(0, top - 3):top] + plain[bottom + 1:]
+            return {"rows": [r.strip() for r in rows], "width": len(plain[top]), "clipped": clipped,
+                    "stashed": any(re.search(r"(?:^|\s)draft stashed\s*$", ln) for ln in around)}
+    return None
+
+
+def _box_rows(box):
+    """The rows with text. A clipped box starts with CLIPPED: the hidden rows may hold anything, so it is never
+    empty and never equal to a text that save-clear typed."""
+    return [CLIPPED] * box["clipped"] + [r for r in box["rows"] if r]
+
+
 def _prompt_line(lines):
     """Index of the input prompt's \u276f line, or None. The slash-command menu under the input box marks
     its selected item with \u276f too, indented and also right under a border (seen live:
@@ -1495,7 +1614,10 @@ def _prompt_line(lines):
 
 
 def prompt_text(text):
-    """Text typed after the \u276f prompt (without the dim hint); None if there is no prompt."""
+    """Text typed after the \u276f prompt (without the dim hint), its first line; None if there is no prompt."""
+    box = prompt_box(text)
+    if box:
+        return (_box_rows(box) or [""])[0]
     lines = text.splitlines()
     i = _prompt_line(lines)
     if i is None:
@@ -1505,6 +1627,9 @@ def prompt_text(text):
 
 def prompt_block(text):
     """Everything after the \u276f prompt, wrapped lines included; None if there is no prompt."""
+    box = prompt_box(text)
+    if box:
+        return " ".join(_box_rows(box))
     lines = text.splitlines()
     i = _prompt_line(lines)
     if i is None:

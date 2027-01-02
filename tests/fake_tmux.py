@@ -13,6 +13,61 @@ args = sys.argv[1:]
 calls = os.path.join(D, "tmux-calls.jsonl")
 with open(calls, "a") as f:
     f.write(json.dumps(args) + "\n")
+TUI = os.path.join(D, "tui.json")
+
+
+def tui(v):
+    """A small model of Claude Code's input box (behavior checked on 2.1.358), used when a test wrote tui.json:
+    {"prompt", "stash", "dialog": [lines], "above": [lines], "rows": rows the box shows, "intrude": typed by the user}."""
+    def draw():
+        w, out = 60, ["\u23fa earlier reply", ""] + v.get("above", [])
+        line = "\u2500" * w
+        if v.get("dialog"):
+            out += [line] + v["dialog"]
+            if not v["prompt"]:
+                return out
+        if v.get("stash"):
+            out.append(" " * (w - 20) + "draft stashed")
+        rows = []
+        for ln in v["prompt"].split("\n"):
+            rows += [ln[i:i + w - 2] for i in range(0, len(ln), w - 2)] or [""]
+        high = v.get("rows", 15)
+        clipped = len(rows) > high
+        top = "\u2500\u2500\u2500 \u2191 %d more " % (len(rows) - high) + line[18:] if clipped else line
+        rows = rows[-high:]
+        if not v["prompt"]:
+            rows = ["\x1b[2mTry \"fix typecheck errors\"\x1b[0m"]
+        return out + [top] + [("  " if clipped or i else "\u276f ") + r for i, r in enumerate(rows)] + [line, "  auto mode on"]
+
+    if args[0] == "capture-pane":
+        shown = draw()
+        sys.stdout.buffer.write(("\x1b[0m" + "\n".join(shown + [""] * (40 - len(shown))) + "\n").encode("utf-8"))
+        return
+    rest = args[1:]
+    del rest[rest.index("-t"):rest.index("-t") + 2]
+    if rest[0] == "-l":
+        v["prompt"] += rest[1] + v.pop("intrude", "")
+        rest = []
+    for k in rest:
+        if k == "BSpace":
+            v["prompt"] = v["prompt"][:-1]
+        elif k == "Enter" and v["prompt"]:  # also with a dialog open: the prompt keeps the keyboard
+            v.setdefault("submitted", []).append(v["prompt"])
+            v["prompt"], v["stash"] = v.get("stash") or "", None
+        elif k == "Enter" and v.get("dialog"):
+            v["dialog"], v["answered"] = None, True
+    with open(TUI, "w", encoding="utf-8") as f:
+        json.dump(v, f)
+
+
+if args and args[0] in ("capture-pane", "send-keys") and os.path.exists(TUI):
+    with open(TUI, encoding="utf-8") as f:
+        state = json.load(f)
+    tui(state)
+    sys.exit(0)
+if args and args[0] == "list-clients":
+    sys.stdout.write(os.environ.get("FAKE_TMUX_CLIENT_ACTIVITY", "") + "\n")
+    sys.exit(0)
 draft_file = os.path.join(D, "draft.txt")
 draft = open(draft_file).read() if os.path.exists(draft_file) else ""
 cmd = args[0] if args else ""

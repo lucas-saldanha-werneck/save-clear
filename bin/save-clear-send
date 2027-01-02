@@ -37,7 +37,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why, is_terminal_reply,  # noqa: E402
                     log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
-                    run_hook_command, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
+                    run_hook_command, session_status, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
                     write_clear, write_json, auto_clear_marker)
 
 CLAUDE = claude_bin()
@@ -227,7 +227,7 @@ def bg_free(s):
         # (the whole prompt matched the strict pattern) and look again, as the terminal mode does
         if not DRY:
             sh([TMUX, "send-keys", "-t", s, *["BSpace"] * len(squash(d))])
-        log(f"the background prompt held only a terminal reply ({d[:40]!r}); erased it")
+        log("the background prompt held only a terminal reply; erased it")
         return False, "terminal-reply"
     return (False, "draft") if d else (True, "")
 
@@ -240,7 +240,7 @@ def bg_ready_for_enter(s, text):
         return False, "busy"
     d = prompt_block(p)
     if d is None or squash(d) != squash(text):
-        return False, f"the prompt holds {d!r}, not the typed text"
+        return False, "the prompt does not hold exactly the typed text"
     return True, ""
 
 
@@ -256,7 +256,7 @@ def bg_type(s, before):
         return 0
     msgs = new_messages()
     if msgs:
-        rearm(f"new message after the save ({msgs[-1][:40]!r}); typed nothing", count=False)
+        rearm("new message after the save; typed nothing", count=False)
         notify("save-clear: a message arrived after the save, so the session was not cleared.")
         return 0
     pre_clear()
@@ -270,7 +270,7 @@ def bg_type(s, before):
     msgs = new_messages()  # a message can arrive during the pause between typing and Enter
     if msgs:
         sh([TMUX, "send-keys", "-t", s, *["BSpace"] * len("/clear")])
-        rearm(f"new message while /clear was in the prompt ({msgs[-1][:40]!r}); Enter not sent", count=False)
+        rearm("new message while /clear was in the prompt; Enter not sent", count=False)
         notify("save-clear: a message arrived after the save, so the session was not cleared.")
         return 0
     sh([TMUX, "send-keys", "-t", s, "Enter"])
@@ -322,7 +322,7 @@ def run_bg():
     log(f"job state: {st}")
     msgs = new_messages()
     if msgs:
-        rearm(f"new message after the save ({msgs[-1][:40]!r}); typed nothing", count=False)
+        rearm("new message after the save; typed nothing", count=False)
         notify("save-clear: a message arrived after the save, so the session was not cleared.")
         return 0
     before = conversation(job_state())
@@ -387,7 +387,7 @@ def ready_for_enter(text):
         return False, "busy"
     p = prompt_block(s)
     if p is None or squash(p) != squash(text):
-        return False, f"the prompt holds {p!r}, not the typed text"
+        return False, "the prompt does not hold exactly the typed text"
     return True, ""
 
 
@@ -420,7 +420,7 @@ def press_enter(text):
         msgs = new_messages()  # a message can arrive during the pause between typing and Enter
         if msgs:
             keys(*["BSpace"] * len(text))  # the prompt holds exactly our text (just checked): erase it
-            rearm(f"new message while /clear was in the prompt ({msgs[-1][:40]!r}); Enter not sent", count=False)
+            rearm("new message while /clear was in the prompt; Enter not sent", count=False)
             notify("save-clear: a message arrived after the save, so the session was not cleared.")
             sys.exit(0)
     keys("Enter")
@@ -432,9 +432,10 @@ def idle(ag):
     a subagent's own): the turn's end record is the newest main-thread record. That work survives
     /clear and a subagent's result reaches the new conversation (checked on 2.1.322), so it never
     holds the /clear. The callers still check the screen for "esc to interrupt" and an empty prompt."""
-    if ag.get("status") == "idle":
+    status = session_status(ag)
+    if status in ("idle", "shell"):  # shell = only background shells run; `claude agents` calls that busy
         return True
-    if ag.get("status") != "busy":  # "waiting": a permission prompt or question is open (also a subagent's)
+    if status != "busy":  # "waiting": a permission prompt or question is open (also a subagent's)
         return False
     ended, n = turn_over(transcript)
     if ended and not EXPECT.get("bg_logged"):
@@ -463,7 +464,7 @@ def free():
         # front of "/clear", so erase exactly it (the whole prompt matched the strict pattern).
         if not DRY:
             keys(*["BSpace"] * len(squash(p)))
-        log(f"the prompt held only a terminal reply ({p[:40]!r}); erased it")
+        log("the prompt held only a terminal reply; erased it")
         return False, "terminal-reply"
     if p:
         return False, draft_why(s)
@@ -493,7 +494,7 @@ def stop_if_new(step):
     if not msgs and not reports:
         return
     if msgs:
-        armed = rearm(f"{step}: new message after the save ({msgs[-1][:40]!r})", count=False)
+        armed = rearm(f"{step}: new message after the save", count=False)
     else:
         armed = rearm(f"{step}: subagent result after the save ({reports[-1][0]})", count=False)
     ok, _ = free()
@@ -544,10 +545,7 @@ def run_tmux():
         else:
             busy_since = None
         if why != last:
-            # the text seen in the prompt, so a long "draft" wait can be told apart (the user's words, a
-            # suggestion Claude Code drew there, a side panel on the prompt row...); seen live 14/12
-            seen = f" ({(prompt_text(screen()) or '')[:80]!r})" if why.startswith("draft") else ""
-            log(f"waiting: {why}{seen}")
+            log(f"waiting: {why}")
             last = why
         if time.time() - t0 > MAX_WAIT:
             rearm(f"waited {MAX_WAIT}s and it stayed {why}")

@@ -10,16 +10,22 @@ again at full price. At ~50 minutes idle, save-clear swaps a big context for a s
 the cache is still warm. It does not check which cache length your account gets (with the 5-minute
 cache it is already cold by then); see the README.
 
+The clock is the last message of the conversation (yours or Claude's), or a compaction. The transcript
+file's own time is useless: Claude Code adds bookkeeping records to it for hours. A run also looks LOOKAHEAD_S
+ahead and waits for a session that is about to reach the limit, so it acts on the minute.
+
 It types a save-clear request into a session only when ALL of these hold:
   - the setting idle_minutes is not 0 ($SAVE_CLEAR_IDLE_MINUTES, plugin option, or --idle-min);
-  - `claude agents --json` lists the session as interactive and idle;
-  - nothing in the session changed for idle_minutes .. min(idle_minutes+8, 59) minutes (transcript,
-    subagent files, background task output). Past that window the cache is gone anyway;
+  - `claude agents --json` lists the session as interactive;
+  - its last message is idle_minutes .. min(idle_minutes+8, 59) minutes old. Later the cache is gone anyway;
+  - nothing is at work: no turn, no background subagent that has not reported yet (silence is not proof that it
+    stopped), no background task that wrote output in the last GROWING_MIN minutes. A session whose only
+    work is a silent background shell (a server, a listener) is free;
   - the context is at least idle_min_tokens (default 80000);
   - the session has not armed its own /clear and did not arm a resume in the last 15 minutes;
   - after an automatic resume, the context grew at least 40k tokens (no save loop on a session that
     only re-read its summary);
-  - it did not act already during this same idle stretch (a stretch ends when the transcript changes;
+  - it did not act already during this same idle stretch (a new message starts a new stretch;
     a request that got no reply at all is logged once as no-response and not typed again);
   - the transcript does not already hold an idle request with nothing from the user after it. A
     session that was asked and still has the same id did not clear (a usage limit, a failed /clear,
@@ -31,21 +37,28 @@ It types a save-clear request into a session only when ALL of these hold:
     id). After 2 of those (MAX_FAILS) it logs `gave-up`, runs the notify command once and leaves
     that session alone. A request the user answered, or one typed into another process of the same
     session, is not a failure;
-  - the session runs in a tmux pane, the pane runs exactly that session, the prompt is empty, and
-    right before Enter the prompt holds exactly the typed text and the session is still idle.
-    Otherwise it types nothing, or does not press Enter and erases its text if the prompt still holds
-    exactly that.
+  - the session runs in a tmux pane, the pane runs exactly that session, nobody pressed a key there in the
+    last minute, and the prompt is empty.
 
+The clock, the work, the keys and the pane are looked at again right before typing and right before Enter, and
+at Enter the prompt must hold exactly the typed text. If not, Enter is not pressed, and the typed text is
+erased only while the pane still runs this session at its prompt.
+
+A draft in the prompt, or an open dialog (a question, a permission prompt): no key is pressed. It logs why, runs
+the notify command once per idle stretch, and looks again in the next run.
+
+Every session past the limit that is not asked gets one log line per reason and idle stretch.
 Sessions outside tmux (plain terminal, iTerm2 without tmux, desktop app, IDE) are skipped and
 logged: there is no safe way to check for an empty prompt there.
 
-It lists the transcripts first and runs `claude agents --json` only when one of them is in the
-window, so most runs start no extra process.
+It reads the ends of the recent transcripts first and runs `claude agents --json` only when one of them is past
+the limit, so most runs start no extra process.
 
 Usage: save-clear-idle [--dry-run] [--only <session id>] [--idle-min N] [--max-min N] [--min-tokens N]
 Log:   save-clear.log in the state folder, tag [idle]. With --dry-run or --only it also prints JSON lines.
 Test knobs: SAVE_CLEAR_CLAUDE (a fake `claude`; a .py file runs with this Python),
-            SAVE_CLEAR_PROJECTS_DIR (default ~/.claude/projects), SAVE_CLEAR_IDLE_TYPE_DELAY.
+            SAVE_CLEAR_PROJECTS_DIR (default ~/.claude/projects), SAVE_CLEAR_SESSIONS_DIR (default
+            ~/.claude/sessions), SAVE_CLEAR_IDLE_TYPE_DELAY, SAVE_CLEAR_IDLE_LOOKAHEAD (seconds).
 """
 import argparse
 import glob
@@ -60,8 +73,14 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
 from common import (HOME, RESUME_MSG, STATE, _ts_ms, resume_msg, is_resume_text, ancestors, claude_bin,  # noqa: E402
-                    clear_key, clear_path, draft_why, is_terminal_reply, log as _log, notify, now_ms, prompt_block, ps_parents, setting,
-                    short, squash, tail_lines, tmux_bin, user_messages_since)
+                    clear_key, clear_path, draft_why, is_terminal_reply, lines_back, log as _log, notify, now_ms,
+                    pending_subagents, prompt_block, prompt_box, ps_parents, read_json, session_status, sessions_dir, setting, short,
+                    squash, subagents, tail_lines, tmux_bin, turn_over, user_messages_since, write_json)
+
+try:
+    import fcntl
+except ImportError:  # Windows: no tmux there, so nothing is ever typed
+    fcntl = None
 
 DEFAULT_IDLE_MIN = 50
 WINDOW_MIN = 8            # act between idle_min and idle_min + 8 minutes ...
@@ -70,6 +89,10 @@ DEFAULT_MIN_TOKENS = 80000
 GROWTH_AFTER_RESUME = 40000
 RECENT_SAVE_MS = 15 * 60 * 1000
 NO_REPLY_S = 60           # a typed request with no transcript change after this long = no response
+LOOKAHEAD_S = 105         # just under the 2 minutes between two runs
+GROWING_MIN = 10          # a background task that wrote output this recently is at work
+PRESENT_S = 60            # a key pressed in a terminal on this pane this recently: someone is there
+LATE_H = 24               # a session past the window for longer than this is not even logged
 IDLE_DIR = os.path.join(STATE, "idle")
 MSG = ("save-clear (automatic: session idle for {m} min, context {k}k; saving before the prompt cache expires). "
        "Run the save-clear skill now in \"save and clear\" mode. If your last message was a question to the "
@@ -77,6 +100,8 @@ MSG = ("save-clear (automatic: session idle for {m} min, context {k}k; saving be
 MSG_START = MSG.split("{")[0]
 MAX_FAILS = 2             # requests that landed, with the same process still on the same session id after
 KEEP = ("fails", "gave_up", "asked_pid", "pending")  # mark fields that outlive an idle stretch
+# Records of what the user ran locally, with no reply from Claude: they do not restart the clock.
+LOCAL_STARTS = ("<command-name>", "<command-message>", "<local-command", "<bash-")
 # What the user does without writing a plain message: slash command, `!` command, interrupt, image.
 ACTIVE_STARTS = ("<command-message>", "<command-name>", "<bash-input>", "[Request interrupted")
 ACTIVE_PROBES = ACTIVE_STARTS + ('"image"',)
@@ -131,7 +156,36 @@ def agents():
     return v if isinstance(v, list) else None
 
 
-def task_dirs(sid):
+def _activity(d):
+    """Time (s) of a record that is part of the conversation, else None."""
+    if not isinstance(d, dict) or d.get("isSidechain"):
+        return None
+    kind = d.get("type")
+    if kind == "user":
+        c = (d.get("message") or {}).get("content")
+        if d.get("isMeta") or (isinstance(c, str) and c.lstrip().startswith(LOCAL_STARTS)):
+            return None  # /rename also leaves a reminder for the next turn
+    elif kind != "assistant" and not (kind == "system" and d.get("subtype") == "compact_boundary"):
+        return None
+    t = _ts_ms(d)
+    return t / 1000 if t else None
+
+
+def last_activity(tp):
+    """When the conversation last moved (s since the epoch): its newest user or assistant message, or a
+    compaction. 0 when it has none. Claude Code writes bookkeeping records (last-prompt, bridge-session,
+    data-flow-records, away_summary...) for hours without any message."""
+    for line, _ in lines_back(tp, '"user"', '"assistant"', '"compact_boundary"'):
+        try:
+            t = _activity(json.loads(line))
+        except Exception:
+            continue
+        if t:
+            return t
+    return 0
+
+
+def task_files(sid):
     """Background task output of a session (Claude Code keeps it in a per-user temp folder)."""
     uid = os.getuid() if hasattr(os, "getuid") else None
     roots = {tempfile.gettempdir()}
@@ -144,16 +198,34 @@ def task_dirs(sid):
     return out
 
 
-def last_change(sid, transcript):
-    """Newest mtime among the transcript, the session folder (subagents) and background tasks."""
-    paths = [transcript] + glob.glob(transcript[:-len(".jsonl")] + "/**/*", recursive=True) + task_dirs(sid)
-    m = 0.0
-    for p in paths:
+def at_work(ags, tp):
+    """(kind, why) when this session is not free in one of its processes, else None. Unknown = not free."""
+    sid, states = str(ags[0].get("sessionId")), [session_status(g) for g in ags]
+    if "waiting" in states:
+        return "dialog", "a dialog is open (a question or a permission prompt)"
+    if not set(states) <= {"idle", "shell", "busy"}:
+        return "status", "Claude Code reports a status this version does not know"
+    over, left = turn_over(tp)
+    if "busy" in states and not over:
+        return "turn", "a turn is running"
+    known = subagents(tp, sid)
+    running = [x for x in known if x["state"] == "running"]
+    recent = {x["id"] for g in ags for x in pending_subagents(tp, sid, count(g.get("startedAt")) or None) if x["why"] == "running"}
+    # `left` is Claude Code's own count of the subagents at work when the last turn ended. Only a new turn lowers
+    # it, so it holds until as many are known to have ended since. A silent one may still be at work.
+    ended = [x for x in known if x["state"] != "running" and x["active_ms"] >= last_activity(tp) * 1000]
+    if recent or (left and (running or len(ended) < left)):
+        quiet = f"silent for {(now_ms() - max(x['active_ms'] for x in running)) / 60000:.0f} min" if running else "no file about it"
+        return "subagent", f"{max(left, len(recent))} subagent(s) did not report yet ({quiet})"
+    if "busy" in states:
+        return "background", "background work that is not known to be only silent shells"
+    for p in task_files(sid):
         try:
-            m = max(m, os.path.getmtime(p))
+            if time.time() - os.path.getmtime(p) < GROWING_MIN * 60:
+                return "task", "a background task is still writing output"
         except OSError:
             pass
-    return m
+    return None
 
 
 def usage_total(line):
@@ -172,12 +244,19 @@ def usage_total(line):
 
 
 def last_context(tp):
-    for line in reversed(tail_lines(tp, 4 * 1024 * 1024)):
-        if '"usage"' in line:
-            t = usage_total(line)
-            if t:
-                return t
-    return 0
+    """Context size at the last reply, or after a compaction with no reply since. None = not in the transcript."""
+    for line, _ in lines_back(tp, '"usage"', '"compact_boundary"'):
+        if '"compact_boundary"' in line:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(d, dict) and d.get("subtype") == "compact_boundary" and not d.get("isSidechain"):
+                return count((d.get("compactMetadata") or {}).get("postTokens")) or None
+        t = usage_total(line)
+        if t:
+            return t
+    return None
 
 
 def is_resume_request(line, custom):
@@ -201,15 +280,11 @@ def is_resume_request(line, custom):
 
 def resume_baseline(tp):
     """Context size right after the last automatic resume, or None if there was none."""
-    base, seen = None, False
     custom = resume_msg()
-    for line in tail_lines(tp, 8 * 1024 * 1024):
+    for line, size in lines_back(tp, '"user"'):
         if is_resume_request(line, custom):
-            seen, base = True, None
-            continue
-        if seen and base is None and '"usage"' in line:
-            base = usage_total(line)
-    return base
+            return next((t for t in map(usage_total, (ln for ln in tail_lines(tp, size) if '"usage"' in ln)) if t), None)
+    return None
 
 
 def _user_record(line):
@@ -231,20 +306,19 @@ def silent_since_request(tp):
     a slash command or a `!` command, or interrupted (a command with a plugin as its `origin` is not
     the user: a plugin may run one after every turn). A request without a timestamp cannot be placed
     in time: False, so the session is asked as before."""
-    lines = tail_lines(tp, 8 * 1024 * 1024)
-    at, idx = None, -1
-    for i, line in enumerate(lines):
-        if MSG_START not in line:  # cheap filter: the text is plain ASCII, the same inside JSON
-            continue
+    at, size = None, 0
+    for line, size in lines_back(tp, MSG_START):  # the text is plain ASCII, the same inside JSON
         d = _user_record(line)
         c = (d.get("message") or {}).get("content") if d else None
         if isinstance(c, str) and c.lstrip().startswith(MSG_START):
-            at, idx = _ts_ms(d), i
-    if idx < 0 or at is None:
+            at = _ts_ms(d)
+            break
+    if at is None:
         return False
-    if user_messages_since(tp, at):
+    lines = tail_lines(tp, size)
+    if user_messages_since(tp, at, lines):
         return False
-    for line in lines[idx + 1:]:
+    for line in lines[1:]:
         if not any(p in line for p in ACTIVE_PROBES):
             continue
         d = _user_record(line)
@@ -288,33 +362,29 @@ def mark_path(sid):
 
 
 def read_mark(sid):
-    """{"mt": last change of the idle stretch already handled, "sent_at": when a request was typed}."""
+    """{"act": the last message of the idle stretch this mark is about, "done": it was handled,
+    "sent_at": when a request was typed, "logged": reasons already logged, plus the KEEP fields}."""
     try:
         with open(mark_path(sid), encoding="utf-8") as f:
-            raw = f.read().strip()
-    except OSError:
-        return {"mt": 0.0}
+            v = json.load(f)
+    except (OSError, ValueError):
+        return {"act": 0.0}
     try:
-        v = json.loads(raw)
-    except ValueError:
-        v = None
-    if isinstance(v, (int, float)):  # 0.5.0 wrote a bare number
-        return {"mt": float(v)}
-    if isinstance(v, dict):
-        try:
-            v["mt"] = float(v.get("mt") or 0)
-            return v
-        except (TypeError, ValueError):
-            pass
-    return {"mt": 0.0}
+        if not isinstance(v, dict):  # 0.5.0 wrote a bare number
+            return {"act": float(v), "done": True}
+        if "act" not in v:  # before 0.33.0: the stretch was the file's time, which is never older
+            v["act"], v["done"] = float(v.pop("mt", 0) or 0), True
+        v["act"] = float(v["act"] or 0)
+        return v
+    except (TypeError, ValueError):
+        return {"act": 0.0}
 
 
-def write_mark(sid, mt, **extra):
+def write_mark(sid, mark):
     if a.dry_run:
         return
     os.makedirs(IDLE_DIR, exist_ok=True)
-    with open(mark_path(sid), "w", encoding="utf-8") as f:
-        json.dump(dict(mt=mt, **extra), f)
+    write_json(mark_path(sid), mark)
 
 
 def note_no_transcripts():
@@ -368,55 +438,100 @@ def screen(pane):
     return sh([TMUX, "capture-pane", "-p", "-e", "-t", pane])
 
 
-def pane_state(pane, sid, pid, ags=None):
-    """'' when the pane runs session sid in process pid, idle; else the reason."""
+def someone_there(pane):
+    """True when a key was pressed in a terminal showing this pane in the last PRESENT_S seconds."""
+    times = [count(x) for x in sh([TMUX, "list-clients", "-t", pane, "-F", "#{client_activity}"]).split()]
+    return bool(times) and time.time() - max(times) < PRESENT_S
+
+
+def look_again(pane, sid, pid, tp, act):
+    """(kind, why, ours): kind "" = this session is still free for a key. ours False = no key at all may go into
+    the pane any more, not even to erase: another session, another process or a dialog may get it."""
+    ags = agents() or agents() or []  # a busy machine can fail to list them once
     ag = pane_agent(pane, ags)
     if not ag:
-        return "no single Claude in the pane"
-    if ag.get("sessionId") != sid or int(ag.get("pid") or 0) != int(pid):
-        return f"the pane now runs session {short(ag.get('sessionId'))}"
-    if ag.get("status") != "idle":
-        return "busy"
-    return ""
+        return "pane", "no single Claude in the pane", False
+    if ag.get("sessionId") != sid or count(ag.get("pid")) != count(pid):
+        return "pane", f"the pane now runs session {short(ag.get('sessionId'))}", False
+    ours = session_status(ag) in ("idle", "shell", "busy")
+    work = at_work([g for g in ags if isinstance(g, dict) and g.get("sessionId") == sid], tp)
+    if work:
+        return work[0], work[1], ours
+    if last_activity(tp) != act:
+        return "moved", "the conversation moved on", ours
+    if someone_there(pane):
+        return "keys", "someone is using the terminal", ours
+    return "", "", ours
 
 
-def type_into(pane, sid, pid, msg, ags):
-    """Type msg and press Enter, with the checks described at the top. Returns (sent, why).
-    ags: the list main() fetched a moment ago; the check right before Enter fetches a fresh one."""
-    why = pane_state(pane, sid, pid, ags)
-    if why:
-        return False, why
+def type_into(pane, sid, pid, tp, act, msg):
+    """Type msg and press Enter, with the checks described at the top. Returns (sent, kind, why).
+    kind "draft", "dialog" and "screen": the user should hear why this session cannot be saved.
+    kind "typed": something was typed, so nothing more in this idle stretch."""
+    kind, why, _ = look_again(pane, sid, pid, tp, act)
+    if kind:
+        return False, kind, why
     s = screen(pane)
     if "esc to interrupt" in s:
-        return False, "busy"
+        return False, "turn", "a turn is running"
     p = prompt_block(s)
     if p is None:
-        return False, "no prompt on screen"
+        return False, "screen", "no prompt on screen (a menu or another view is open)"
     if p and is_terminal_reply(p):
         # the terminal's own answer (DA/DSR) typed into the box, not a draft: erase exactly it, try later
         sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(squash(p))])
-        return False, "the prompt held a terminal reply (erased); trying again next round"
+        return False, "reply", "the prompt held a terminal reply (erased); trying again next round"
     if p:
-        return False, "the prompt has a " + draft_why(s)
+        return False, "draft", "the prompt has a " + draft_why(s)
+    box = prompt_box(s)
+    if box and box["stashed"]:  # our Enter would bring it back into the prompt
+        return False, "draft", "the user stashed a draft (Ctrl+S)"
+    # Claude Code shows at most half the window's rows less 5, and at least 3 (measured on 2.1.358)
+    if box and len(msg) // max(1, box["width"] - 10) + 1 > max(3, len(s.splitlines()) // 2 - 5):
+        return False, "screen", "the pane is too small to show the whole request, so it could not be checked before Enter"
     sh([TMUX, "send-keys", "-t", pane, "-l", msg])
     time.sleep(TYPE_DELAY)  # separate Enter: long text arrives as a paste and swallows the Enter
-    why = pane_state(pane, sid, pid)
+    _, why, ours = look_again(pane, sid, pid, tp, act)
     s = screen(pane)
+    exact = squash(prompt_block(s)) == squash(msg)
     if not why and "esc to interrupt" in s:
-        why = "busy"
-    if not why and squash(prompt_block(s)) != squash(msg):
-        why = "the prompt changed while typing"
-    if why:
-        if squash(prompt_block(s)) == squash(msg):
-            sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(msg)])  # exactly our text: erase it
-            return False, f"check before Enter failed ({why}); Enter not sent, the typed text was erased"
-        return False, f"check before Enter failed ({why}); Enter not sent, the prompt was left as it is"
-    sh([TMUX, "send-keys", "-t", pane, "Enter"])
-    return True, ""
+        why = "a turn is running"
+    if not why and not exact:
+        why = "the prompt does not hold exactly the typed text"
+    if not why:
+        sh([TMUX, "send-keys", "-t", pane, "Enter"])
+        return True, "", ""
+    if ours and exact:
+        sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(msg)])  # exactly our text: erase it
+        return False, "typed", f"check before Enter failed ({why}); Enter not sent, the typed text was erased"
+    return False, "typed", f"check before Enter failed ({why}); Enter not sent, the prompt was left as it is"
 
 
-def candidates(now):
-    """{session id: transcript} for transcripts last written inside the window. Cheap: no process."""
+def live_files():
+    """Session ids in Claude Code's own session files whose process is alive, or None when there are none."""
+    found = set()
+    for p in glob.glob(os.path.join(sessions_dir(), "*.json")):
+        d = read_json(p)
+        try:
+            os.kill(int(d["pid"]), 0)
+        except PermissionError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if d.get("sessionId") and d.get("kind") in (None, "interactive"):
+            found.add(str(d["sessionId"]))
+    return found or None
+
+
+def handled(mark, act):
+    """This idle stretch needs nothing more. A typed request with no answer yet still has to be judged."""
+    return bool(mark.get("done")) and mark["act"] >= act and bool(mark.get("reported") or not mark.get("sent_at"))
+
+
+def candidates(files):
+    """{session id: (transcript, time of the last message)} of the conversations that may still be open. Cheap: no
+    process, only the ends of the recent transcripts. Past the window there is nothing to save, only a line to
+    log, so there the session files (when this Claude Code writes them) pick the live ones."""
     tps = glob.glob(os.path.join(PROJECTS, "*", "*.jsonl"))
     if not tps:
         note_no_transcripts()
@@ -425,22 +540,176 @@ def candidates(now):
         os.unlink(os.path.join(IDLE_DIR, "no-transcripts"))
     except OSError:
         pass
-    out = {}
+    now, out = time.time(), {}
     for tp in tps:
         sid = os.path.basename(tp)[:-len(".jsonl")]
         if a.only and sid != a.only:
             continue
         try:
-            idle = (now - os.path.getmtime(tp)) / 60
+            written = (now - os.path.getmtime(tp)) / 60  # the last message is never newer than the file
         except OSError:
             continue
-        if IDLE_MIN <= idle <= MAX_MIN:
-            out[sid] = tp
+        if written > LATE_H * 60 and not a.only:
+            continue
+        if written > MAX_MIN and files is not None and sid not in files and not a.only:
+            continue
+        act = last_activity(tp)
+        if act and ((now - act) / 60 <= MAX_MIN or files is None or sid in files or a.only):
+            out[sid] = (tp, act)
+    if a.only and not out:
+        log(event="skipped", session=a.only, why=f"no transcript with messages under {PROJECTS}")
+    return out
+
+
+def handle(ags, tp, act):
+    """One session past the limit: type the request, or log why not. ags: every process that runs it."""
+    sid, mark = str(ags[0].get("sessionId")), read_mark(str(ags[0].get("sessionId")))
+    if mark["act"] < act:  # a new message since: a new idle stretch
+        mark = dict({k: mark[k] for k in KEEP if k in mark}, act=act)
+    idle = (time.time() - act) / 60
+    name = next((g.get("name") for g in ags if g.get("name")), None)
+    info = dict(session=sid, name=name, cwd=ags[0].get("cwd"), idle_min=round(idle))
+
+    def skip(kind, why, done=False, **more):
+        """One log line per reason and stretch. done: nothing more to do in this stretch."""
+        logged = mark.setdefault("logged", [])
+        if kind not in logged or a.only or a.dry_run:
+            log(event="skipped", why=why, **more, **info)
+        if kind not in logged:
+            logged.append(kind)
+        if kind in ("draft", "dialog", "screen") and not mark.get("told") and not a.dry_run:
+            mark["told"] = True
+            notify(f"save-clear: session {name or short(sid)} has been idle for {round(idle)} min and cannot be "
+                   f"saved by itself: {why}.")
+        mark["done"] = bool(done or mark.get("done"))
+        write_mark(sid, mark)
+
+    if mark.get("done"):
+        sent_at = mark.get("sent_at")
+        if sent_at and not mark.get("reported") and time.time() - float(sent_at) >= NO_REPLY_S:
+            # Enter went in but the session wrote nothing: not even our message reached it.
+            log(event="no-response", why="the request was typed and Enter pressed, but the session did not "
+                                         "change since; not typing again in this idle stretch", **info)
+            mark["reported"] = True
+            write_mark(sid, mark)
+        return
+    if idle > MAX_MIN:  # the computer was asleep, the job did not run, or a reason above never went away
+        return skip("late", f"idle {idle:.0f} min, past the window ({IDLE_MIN:g}-{MAX_MIN:g})", done=True)
+    ctx = last_context(tp)
+    info["ctx"] = ctx
+    if ctx is None:
+        return skip("size", "the context size is not in the transcript")
+    if ctx < MIN_TOKENS:
+        return skip("small", f"context below {MIN_TOKENS}", done=True)
+    busy = armed_or_saving(sid)
+    if busy:
+        return skip("armed", busy, done=True)
+    base = resume_baseline(tp)
+    if base is not None and ctx - base < GROWTH_AFTER_RESUME:
+        return skip("resumed", f"little new since the automatic resume ({base // 1000}k -> {ctx // 1000}k)", done=True)
+    work = at_work(ags, tp)
+    if work:
+        return skip(*work)
+    if silent_since_request(tp):
+        # Asked, and the user did nothing since: asking again only saves the same context again.
+        why = "already asked to save and the user did nothing since"
+        if count(mark.get("asked_pid")) not in [count(g.get("pid")) for g in ags]:
+            # A /clear moves only one process to a new id; the others keep the old id and transcript.
+            why = "this session id was already asked in another process (same session open twice) and " \
+                  "the user did nothing since"
+        elif mark.pop("pending", None):
+            # The process that was asked is still on this id, and nobody stopped it: it did not clear.
+            mark["fails"] = count(mark.get("fails")) + 1
+            if mark["fails"] >= MAX_FAILS and not mark.get("gave_up"):
+                mark["gave_up"] = True
+                log(event="gave-up", why=f"asked {mark['fails']} times, the request landed and the session "
+                                         f"did not clear; not asking this session again", **info)
+                if not a.dry_run:
+                    notify(f"save-clear: session {name or short(sid)} was asked {mark['fails']} times "
+                           f"to save and clear while idle and stayed as it was. Not asking again; run "
+                           f"save-clear there yourself.")
+        return skip("asked", why, done=True)
+    mark.pop("pending", None)  # the user took over after the last request: that one is not a failure
+    if mark.get("gave_up"):
+        return skip("gave up", f"gave up on this session: {count(mark.get('fails'))} requests landed and it did "
+                               "not clear", done=True)
+    panes = [(g, pane) for g, pane in ((g, pane_of(count(g.get("pid")))) for g in ags) if pane]
+    if not panes:
+        return skip("no tmux", "not in a tmux pane (no safe way to check the prompt)", done=True)
+    for ag, pane in panes:  # the same session open in two panes: the first one that is free
+        if a.dry_run:
+            return log(event="would-type", target=pane, **info)
+        pid = count(ag.get("pid"))
+        sent, kind, why = type_into(pane, sid, pid, tp, act, MSG.format(m=round(idle), k=round(ctx / 1000)))
+        if sent:
+            # The stretch ends with the next message (our request lands there). A later stretch gets a new
+            # request only after the user did something; `pending` is judged then.
+            mark.update(asked_pid=pid, pending=True, done=True, sent_at=time.time())
+            write_mark(sid, mark)
+            return log(event="sent", target=pane, **info)
+        skip(kind, why, done=kind == "typed", target=pane)
+        if kind == "typed":
+            return
+
+
+def one_pass(seen):
+    """Handle every session that is past the limit now. Returns the time the next one gets there, or None."""
+    files, due, later = live_files(), {}, []
+    for sid, (tp, act) in candidates(files).items():
+        idle = (time.time() - act) / 60
+        if sid in seen:
+            continue
+        if idle >= IDLE_MIN:
+            if a.only or a.dry_run or not handled(read_mark(sid), act):
+                due[sid] = (tp, act)
         elif a.only:
             log(event="skipped", session=sid, why=f"idle {idle:.0f} min, outside {IDLE_MIN:g}-{MAX_MIN:g}")
-    if a.only and not out and not any(os.path.basename(tp) == a.only + ".jsonl" for tp in tps):
-        log(event="skipped", session=a.only, why=f"no transcript under {PROJECTS}")
-    return out
+        else:
+            later.append(act + IDLE_MIN * 60)
+    if due:
+        ags = agents()
+        if ags is None:
+            log(event="error", why=f"`{CLAUDE} agents --json` failed")
+            return None
+        for sid, (tp, act) in due.items():
+            seen.add(sid)
+            runs = [g for g in ags if isinstance(g, dict) and g.get("sessionId") == sid]
+            mine = [g for g in runs if g.get("kind") == "interactive"]
+            if mine:
+                handle(mine, tp, act)
+            elif not runs:
+                not_listed(sid, act, sid in (files or ()))
+    return min(later) if later else None
+
+
+def not_listed(sid, act, live):
+    """`claude agents` does not know this session: it ended, or (its own file says it is live) say so once.
+    Past the window it is not looked at again."""
+    mark = read_mark(sid)
+    if mark["act"] < act:
+        mark = dict({k: mark[k] for k in KEEP if k in mark}, act=act)
+    idle = (time.time() - act) / 60
+    if (live or a.only) and "unlisted" not in mark.get("logged", []):
+        log(event="skipped", session=sid, idle_min=round(idle),
+            why="`claude agents` does not list this session" + (", but its session file says it is running" if live else ""))
+        mark["logged"] = mark.get("logged", []) + ["unlisted"]
+    elif idle <= MAX_MIN:
+        return
+    mark["done"] = bool(mark.get("done") or idle > MAX_MIN)
+    write_mark(sid, mark)
+
+
+def only_one():
+    """False when another run is still at work (it may be waiting for a session to reach the limit)."""
+    if fcntl is None or a.only or a.dry_run:
+        return True
+    os.makedirs(IDLE_DIR, exist_ok=True)
+    only_one.file = open(os.path.join(IDLE_DIR, "run.lock"), "a+")
+    try:
+        fcntl.flock(only_one.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
 
 
 def main():
@@ -452,106 +721,14 @@ def main():
         log(event="error", why=f"idle_minutes {IDLE_MIN:g} leaves no window: it must be below {MAX_MIN:g} "
                                f"(the 1-hour cache is gone at 60); doing nothing")
         return 0
-    now = time.time()
-    cands = candidates(now)
-    if not cands:
-        return 0  # nothing in the window: no need to ask `claude agents`
-    ags = agents()
-    if ags is None:
-        log(event="error", why=f"`{CLAUDE} agents --json` failed")
-        return 1
-    for ag in ags:
-        if not isinstance(ag, dict):
-            continue
-        sid = str(ag.get("sessionId") or "")
-        if sid not in cands:
-            continue
-        if ag.get("kind") != "interactive" or ag.get("status") != "idle":
-            continue
-        tp = cands[sid]
-        mt = last_change(sid, tp)
-        idle = (now - mt) / 60
-        if not (IDLE_MIN <= idle <= MAX_MIN):
-            if a.only:
-                log(event="skipped", session=sid, why=f"idle {idle:.0f} min, outside {IDLE_MIN:g}-{MAX_MIN:g}")
-            continue
-        info = dict(session=sid, name=ag.get("name"), cwd=ag.get("cwd"), idle_min=round(idle))
-        mark = read_mark(sid)
-        keep = {k: mark[k] for k in KEEP if k in mark}
-        if mark["mt"] >= mt:
-            sent_at = mark.get("sent_at")
-            if sent_at and not mark.get("reported") and now - float(sent_at) >= NO_REPLY_S:
-                # Enter went in but the session wrote nothing: not even our message reached it.
-                log(event="no-response", why="the request was typed and Enter pressed, but the session did not "
-                                             "change since; not typing again in this idle stretch", **info)
-                write_mark(sid, mark["mt"], sent_at=sent_at, reported=True, **keep)
-            continue  # already acted (or decided to skip) during this idle stretch
-        ctx = last_context(tp)
-        info["ctx"] = ctx
-        if ctx < MIN_TOKENS:
-            log(event="skipped", why=f"context below {MIN_TOKENS}", **info)
-            write_mark(sid, mt, **keep)
-            continue
-        busy = armed_or_saving(sid)
-        if busy:
-            log(event="skipped", why=busy, **info)
-            write_mark(sid, mt, **keep)
-            continue
-        base = resume_baseline(tp)
-        if base is not None and ctx - base < GROWTH_AFTER_RESUME:
-            log(event="skipped", why=f"little new since the automatic resume ({base // 1000}k -> {ctx // 1000}k)", **info)
-            write_mark(sid, mt, **keep)
-            continue
-        pid = count(ag.get("pid"))
-        if silent_since_request(tp):
-            # Asked, and the user did nothing since: asking again only saves the same context again.
-            same = count(mark.get("asked_pid")) == pid
-            why = "already asked to save and the user did nothing since"
-            if not same:
-                # A /clear moves only one process to a new id; the others keep the old id and transcript.
-                why = "this session id was already asked in another process (same session open twice) and " \
-                      "the user did nothing since"
-            elif keep.pop("pending", None):
-                # The process that was asked is still on this id, and nobody stopped it: it did not clear.
-                keep["fails"] = count(mark.get("fails")) + 1
-                if keep["fails"] >= MAX_FAILS and not keep.get("gave_up"):
-                    keep["gave_up"] = True
-                    log(event="gave-up", why=f"asked {keep['fails']} times, the request landed and the session "
-                                             f"did not clear; not asking this session again", **info)
-                    if not a.dry_run:
-                        notify(f"save-clear: session {ag.get('name') or short(sid)} was asked {keep['fails']} times "
-                               f"to save and clear while idle and stayed as it was. Not asking again; run "
-                               f"save-clear there yourself.")
-            log(event="skipped", why=why, **info)
-            write_mark(sid, mt, **keep)
-            continue
-        keep.pop("pending", None)  # the user took over after the last request: that one is not a failure
-        if keep.get("gave_up"):
-            if a.only:
-                log(event="skipped", why=f"gave up on this session: {count(mark.get('fails'))} requests landed "
-                                         f"and it did not clear", **info)
-            write_mark(sid, mt, **keep)
-            continue
-        pane = pane_of(ag.get("pid") or 0)
-        if not pane:
-            log(event="skipped", why="not in a tmux pane (no safe way to check the prompt)", **info)
-            write_mark(sid, mt, **keep)
-            continue
-        if a.dry_run:
-            log(event="would-type", target=pane, **info)
-            continue
-        sent, why = type_into(pane, sid, ag.get("pid"), MSG.format(m=round(idle), k=round(ctx / 1000)), ags)
-        if sent:
-            # The stretch ends when the transcript changes (our message lands there). A later stretch
-            # gets a new request only after the user did something; `pending` is judged then.
-            keep.update(asked_pid=pid, pending=True)
-            write_mark(sid, mt, sent_at=time.time(), **keep)
-            log(event="sent", target=pane, **info)
-        else:
-            log(event="skipped", target=pane, why=why, **info)
-            if "Enter not sent" in why:
-                write_mark(sid, mt, **keep)  # do not type again during this idle stretch
-    return 0
+    if not only_one():
+        return 0
+    end, seen = time.time() + float(os.environ.get("SAVE_CLEAR_IDLE_LOOKAHEAD") or LOOKAHEAD_S), set()
+    while True:
+        wake = one_pass(seen)
+        if wake is None or wake > end or a.only or a.dry_run:
+            return 0
+        time.sleep(max(0.2, wake - time.time() + 0.2))
 
 
 if __name__ == "__main__":
