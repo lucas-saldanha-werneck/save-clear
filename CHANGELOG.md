@@ -2,6 +2,14 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.32.0 (2027-01-02)
+
+- Each open request and each "always" rule now travels with its own quote. Keeping one of several from the same message no longer loses the others. The script marks anything it puts back.
+- A "What was done" entry can cite evidence or close several items. Each needs its id and identifying words from the request or button answer. Negated completions leave items open. The check names missing task rules without restoring them.
+- Two optional sections keep Claude's unfinished promises and recent answers or test results. The script fills in ids, carries missing notes forward and shows them in `dir --project`. The resume names promises separately from your requests.
+- With no current transcript, or when a search limit leaves a listed line unproven, the summary says `quotes_checked: no`. Unchecked requests stay visible and unproven rules go to "Not confirmed by the user". If the check fails, the script warns you and recovers earlier lists where possible.
+- Rewrites preserve subheadings, tables and unrecognized notes. Long filenames and spaces inside promises no longer interfere with saving.
+
 ## 0.31.0 (2026-12-31)
 
 - Standing rules and open requests now come from what you really said, checked by script. Before, a summary written after a compaction took them from the compaction's summary and each save copied the rules of the save before, so a guess of Claude, or an answer about one task, became "the user's rule, always".

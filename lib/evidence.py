@@ -13,11 +13,14 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 import unicodedata
 
-from common import (CONFIRM_HEADER, HOME, NOT_HUMAN, REQUESTS_SECTION, RULES_SECTION, STATE, UNCONFIRMED_SECTION, _ts_ms,
-                    is_resume_text, log, now_ms, read_json, resume_msg, transcript_of, write_json)
+from common import (CONFIRM_HEADER, HOME, NOT_HUMAN, PROMISES_SECTION, REQUESTS_SECTION, RULES_SECTION, SETTLED_SECTION,
+                    STATE, UNCONFIRMED_SECTION, _ts_ms, is_resume_text, log, now_ms, read_json, resume_msg,
+                    transcript_of, without_fences, write_json)
+from resume import DROPPED_MARK, PROMISES_RE, REQUESTS_RE, section_re
 
 CHECKED_KEY = "quotes_checked"     # frontmatter line this check writes; the resume trusts no rule without it
 RULE_FORMAT = '- <rule> | "<the user\'s exact words>" | <YYYY-MM-DD HH:MM> | scope: <name of the task, or always> | <id>'
@@ -227,9 +230,9 @@ def front(text):
     return out
 
 
-def read_text(path):
+def read_text(path, newline=None):
     try:
-        with open(path, encoding="utf8", errors="replace") as f:
+        with open(path, encoding="utf8", errors="replace", newline=newline) as f:
             return f.read()
     except (OSError, TypeError, ValueError):
         return ""
@@ -317,14 +320,24 @@ class Evidence:
                 if before:
                     todo.append(before)
             if not path:
+                if todo:
+                    self.incomplete = True
                 return
 
-    def by_id(self, mid):
+    def candidates(self, mid):
         for t in self.transcripts():
             for m in t["messages"]:
                 if m["id"] == mid:
-                    return m
-        return None
+                    yield m
+
+    def by_id(self, mid, quote="", date=""):
+        # The first eight hex digits can collide. Keep the first hit for diagnostics only.
+        first = None
+        for m in self.candidates(mid):
+            first = first or m
+            if not quote or (not quote_problem(quote, m) and (not date or _right_date(date, m))):
+                return m
+        return first
 
     def with_words(self, quote):
         """The newest message that holds these words, or None."""
@@ -370,6 +383,8 @@ def _find(piece, source):
     """"" when the words of `piece` are in `source`; else why not."""
     p = norm(piece).replace(CUT, "").strip(" .,;:!?\"'")
     s = norm(source)
+    if s and norm(piece) == s:
+        return ""
     if len(p.split()) < 2 and not (CJK.search(p) and len(p) >= 4):
         return "it is too short to show what the user asked; quote more of the message"
     left = "" if CJK.match(p[0]) else r"(?<!\w)"
@@ -393,6 +408,14 @@ def quote_pieces(quote):
     return [p for p in PIECES.split(quote.translate(_SAME)) if p.strip()]
 
 
+def button_answer(quote, question):
+    """Split after the known question. Either half may itself contain a quoted arrow."""
+    for sep in PIECES.finditer(quote.translate(_SAME)):
+        if not question or norm(quote[:sep.start()]) == norm(question):
+            return quote[sep.end():]
+    return ""
+
+
 def quote_problem(quote, m):
     """"" when every quoted piece is in message m (for a button: the user's answer, and the question it answers)."""
     if not m["question"]:
@@ -400,6 +423,9 @@ def quote_problem(quote, m):
             return ""
         found = [_find(p, m["text"]) for p in quote_pieces(quote)]
         return next((w for w in found if w), "" if found else "the quote is empty")
+    reply = button_answer(quote, m["question"])
+    if reply and not _find(reply, m["text"]):
+        return ""
     pieces = quote_pieces(quote)
     answer = norm(m["text"]).strip(" .,;:!?\"'")
     is_answer = [norm(p).strip(" .,;:!?\"'") == answer or not _find(p, m["text"]) for p in pieces]
@@ -429,14 +455,16 @@ def says_always(quote, m):
 RULE_WORD = r"(?:rules?|regras?|reglas?|r[e\u00e8]gles?|regeln?|regole)"
 IN_FORCE = r"(?:session|sess[a\u00e3]o|sesi[o\u00f3]n|s[e\u00e9]ance|sitzung|sessione|standing|vigentes?|vigor|permanentes?|val(?:em|endo|idas)|v[a\u00e1]lidas)"
 # The heading is English, exactly; summaries written before 0.31.0 may have it in the user's language.
-RULES_RE = re.compile(r"^#{2,6}[ \t]*(?:" + re.escape(RULES_SECTION[3:]) + r"\b|(?=[^\n]*\b" + RULE_WORD + r"\b)(?=[^\n]*\b" + IN_FORCE
-                      + r"\b)(?!not confirmed))[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.M | re.S | re.I)
-REQUESTS_RE = re.compile(r"^" + re.escape(REQUESTS_SECTION) + r"\b[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.M | re.S | re.I)
-UNCONFIRMED_RE = re.compile(r"^## Not confirmed by the user\b[^\n]*\n(.*?)(?=^#{1,2} |\Z)", re.M | re.S | re.I)
+RULES_RE = section_re(r"#{2,6}[ \t]*(?:" + re.escape(RULES_SECTION[3:]) + r"\b|(?=[^\n]*\b" + RULE_WORD
+                      + r"\b)(?=[^\n]*\b" + IN_FORCE + r"\b)(?!not confirmed))")
+SETTLED_RE = section_re(r"## Already settled\b")
+UNCONFIRMED_RE = section_re(r"## Not confirmed by the user\b")
 BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 NONE = {"", "none", "nothing", "-", "n/a", "nenhum", "nenhuma", "ninguna", "aucune", "keine", "nessuna"}
 ID = re.compile(r"^`?\[?(u-[0-9a-f]{8}(?:\.\d+)?)\]?`?$", re.I)
-ANY_ID = re.compile(r"\bu-[0-9a-f]{8}(?:\.\d+)?\b", re.I)
+ANY_ID = re.compile(r"\b(?:u-[0-9a-f]{8}(?:\.\d+)?|p-[0-9a-f]{8})\b", re.I)
+UNCHECKED = "(not checked: no transcript)"
+PARTIAL = "(not checked: incomplete transcript search)"
 DATE = re.compile(r"^(\d{4}-\d\d-\d\d)(?:[ T]\d\d:\d\d.*)?$")
 SCOPE = re.compile(r"^scope:\s*(.*)$", re.I)
 FIELDS = re.compile(r"[\"\u201d\u00bb]\s*\|\s*(?=\d{4}-\d\d-\d\d|scope:|`?\[?u-[0-9a-f]{8})", re.I)
@@ -449,24 +477,28 @@ NOT_A_SOURCE = "(a compaction file: not a source)"
 
 def lines_of(text, rx):
     """[(start, end, item)] of every line of the section(s): a bullet at any depth, or a line of its own; a
-    wrapped line belongs to the bullet above it."""
+    wrapped line belongs to the bullet above it. Table rows and Claude's notes stand alone."""
     out = []
-    for sec in rx.finditer(text if text.endswith("\n") else text + "\n"):
+    for sec in rx.finditer(without_fences(text if text.endswith("\n") else text + "\n")):
         at = sec.start(1)
-        after_blank = True
+        wrap = False
         for ln in sec.group(1).splitlines(keepends=True):
             bare = ln.strip()
-            if bare and not BULLET.match(ln) and not after_blank and out and out[-1][1] == at:
+            bullet = BULLET.match(ln)
+            table = bare.startswith("|") or (rx is DONE_RE and not bullet and "|" in bare)
+            if bare and wrap and not table and not bullet:
                 out[-1] = (out[-1][0], at + len(ln), out[-1][2] + " " + bare)
             elif bare:
                 out.append((at, at + len(ln), BULLET.sub("", ln).strip()))
-            after_blank = not bare
+            wrap = bare and not table and rx not in (PROMISES_RE, SETTLED_RE)
             at += len(ln)
     return [i for i in out if i[2].strip(" -*_.").lower() not in NONE]
 
 
 def parse_line(item, rule):
     """{label, quote, date, scope, id, extra} of a snapshot line; missing parts are ""."""
+    if item.endswith(" " + DROPPED_MARK):
+        item = item[:-len(DROPPED_MARK)].rstrip()
     out = dict.fromkeys(("label", "quote", "date", "stamp", "scope", "id", "extra"), "")
     if not rule and OPEN_QUOTE.match(item):
         start = 0
@@ -495,19 +527,26 @@ def parse_line(item, rule):
     return out
 
 
+def _right_date(date, m):
+    return date in (when(m["ts"])[:10], time.strftime("%Y-%m-%d", time.gmtime(m["ts"] / 1000)))
+
+
 def line_problem(item, rule, ev):
     """(why it fails or "", the message, the parsed line)."""
     p = parse_line(item, rule)
     missing = [name for name, ok in (("the user's exact words in quotes", p["quote"]), ("the date", p["date"]),
                                      ("the message id", p["id"]), ("scope", p["scope"] or not rule)) if not ok]
-    m = ev.by_id(p["id"]) if p["id"] else None
+    m = ev.by_id(p["id"], p["quote"], p["date"]) if p["id"] else None
     if missing:
         why = "it lacks " + ", ".join(missing)
+    elif not rule and not m and (not ev.current or ev.incomplete) and p["extra"]:
+        p["unchecked"] = PARTIAL if ev.current else UNCHECKED
+        return "", None, p
     elif not m:
         why = f"no message of the user has the id {p['id']}"
     elif quote_problem(p["quote"], m):
         why = f"the quote does not match message {m['id']}: {quote_problem(p['quote'], m)}"
-    elif p["date"] not in (when(m["ts"])[:10], time.strftime("%Y-%m-%d", time.gmtime(m["ts"] / 1000))):
+    elif not _right_date(p["date"], m):
         why = f"message {m['id']} is from {when(m['ts'])}, not {p['date']}"
     elif rule:
         why = _rule_problem(p, m)
@@ -600,11 +639,16 @@ def _add(text, rx, heading, rows):
         return text
     text = text if text.endswith("\n") else text + "\n"
     new = "".join(f"- {r}\n" for r in rows)
-    sec = rx.search(text)
+    visible = without_fences(text)
+    sec = rx and rx.search(visible)
     if not sec:
-        return f"{text}\n{heading}\n{new}"
-    body = "".join(ln for ln in sec.group(1).splitlines(keepends=True) if ln.strip(" -*_.\n").lower() not in NONE)
-    return text[:sec.start(1)] + body + new + ("\n" if text[sec.end(1):] else "") + text[sec.end(1):]
+        return f"{text[:len(visible)]}\n{heading}\n{new}{text[len(visible):]}"
+    body = "".join(ln for ln, visible in zip(text[sec.start(1):sec.end(1)].splitlines(True), sec.group(1).splitlines(True))
+                   if not visible.strip() or visible.strip(" -*_.\n").lower() not in NONE).rstrip("\n")
+    if body:
+        body += "\n"
+    after = text[sec.end(1):]
+    return text[:sec.start(1)] + body + new + ("\n" if after else "") + after
 
 
 def _set_front(text, key, value):
@@ -625,13 +669,28 @@ def compacted_text(compactions):
     return f"{n} time{'s' if n > 1 else ''} in this session, last {when(max(compactions))}" if n else ""
 
 
+def _rewrite(snapshot, text, raw):
+    """Replace in the same directory, even when the snapshot name is near the filesystem limit."""
+    tmp = tempfile.NamedTemporaryFile("w", dir=os.path.dirname(snapshot), delete=False, encoding="utf8",
+                                      newline="\r\n" if "\r\n" in raw else "\n")
+    try:
+        with tmp:
+            tmp.write(text)
+        os.chmod(tmp.name, os.stat(snapshot).st_mode & 0o777)
+        os.replace(tmp.name, snapshot)
+    except OSError:
+        os.unlink(tmp.name)
+        raise
+
+
 def check(snapshot, session_id=""):
     """Check the snapshot's rules and requests against the real messages. Returns (ok, text for Claude).
 
     ok False = do not arm: nothing was written, the text names each failing line and its fix. After MAX_TRIES the
     failing lines are moved to UNCONFIRMED_SECTION and ok is True. On ok the snapshot also says whether the session
     compacted, and lines of the earlier summary that vanished are put back (checked) or listed as not confirmed."""
-    text = read_text(snapshot)
+    raw = read_text(snapshot, newline="")
+    text = raw.replace("\r\n", "\n")
     if not text:
         return True, ""  # resume.arm says what is wrong with the file
     text = text if text.endswith("\n") else text + "\n"
@@ -662,48 +721,54 @@ def check(snapshot, session_id=""):
     except OSError:
         pass
     new = _apply(text, bad, passed, files, notes)
-    new = _carry(new, snapshot, ev, notes)
-    new = _set_front(new, CHECKED_KEY, "yes")
+    new, unproven = _carry(new, snapshot, ev, notes)
+    # A line with no proof is marked in its list or moved to UNCONFIRMED_SECTION. Only a marked one weakens the lists.
+    partial = ev.incomplete and (unproven or any(p.get("unchecked") for *_, p in passed))
+    new = _set_front(new, CHECKED_KEY, "yes" if ev.current and not partial else "no")
     if ev.current:
         done = compacted_text(ev.read(ev.current)["compactions"])
         if done:
             new = _set_front(new, "compacted", done)
     if new != text:
-        tmp = f"{snapshot}.{os.getpid()}.tmp"
         try:
-            with open(tmp, "w", encoding="utf8") as f:
-                f.write(new)
-            os.chmod(tmp, os.stat(snapshot).st_mode & 0o777)
-            os.replace(tmp, snapshot)
+            _rewrite(snapshot, new, raw)
         except OSError as e:
             return False, f"save-clear: the checked snapshot could not be written ({e}). Resume NOT armed."
     if bad:
-        why = "" if ev.current else " (the transcript of this session was not found, so nothing could be checked)"
         notes.insert(0, f"check: {len(bad)} line(s) with no proof in the user's messages were moved to "
-                        f'"{UNCONFIRMED_SECTION}"{why}. Do not move them back. Tell the user in one short line.')
+                        f'"{UNCONFIRMED_SECTION}". Do not move them back. Tell the user in one short line.')
         log("evidence", f"{len(bad)} line(s) of {os.path.basename(snapshot)} moved to not confirmed")
     if files:
         notes.append("check: the names of compaction files were taken out of the snapshot; they are not a source.")
-    if not RULES_RE.search(new):
+    visible = without_fences(new)
+    if not RULES_RE.search(visible):
         notes.append(f'check: the snapshot has no "{RULES_SECTION}" section (this heading in English, exactly), so the '
                      "next session is told that there are no rules of the user.")
-    if not REQUESTS_RE.search(new):
+    if not REQUESTS_RE.search(visible):
         notes.append(f'check: the snapshot has no "{REQUESTS_SECTION}" section (this heading in English, exactly). Add it '
                      'now: every request of the user that is not finished, in their own words, or "none"; then arm again.')
-    if ev.incomplete:
-        notes.append("check: the earlier transcripts were too many to read in time; older quotes may not have been found.")
+    if not ev.current:
+        notes.append("check: the transcript of this session was not found. Verify marked requests before relying on them.")
+    elif partial:
+        notes.append("check: the earlier transcripts could not all be searched. Verify marked requests before relying on them.")
     return True, "\n".join(notes)
 
 
 def uncheck(snapshot):
-    """The check broke: a "checked" line copied from another summary must not vouch for this one."""
-    text = read_text(snapshot)
-    if front(text).get(CHECKED_KEY):
-        try:
-            with open(snapshot, "w", encoding="utf8") as f:
-                f.write(_set_front(text, CHECKED_KEY, "no"))
-        except OSError as e:
-            log("evidence", f"could not mark {os.path.basename(snapshot)} as unchecked: {e!r}")
+    """The check broke. Recover the lists without consulting transcripts or trusting a copied flag."""
+    raw = read_text(snapshot, newline="")
+    text = _set_front(raw.replace("\r\n", "\n"), CHECKED_KEY, "no")
+    notes = ["check: the rules and requests could not be checked. Verify the marked items against the earlier summary."]
+    try:
+        text, _ = _carry(text, snapshot, None, notes)
+    except Exception as e:
+        log("evidence", f"carry failed: {e!r}")
+        notes = ["check: the lists could not be checked or carried over. Review the earlier summary before continuing."]
+    try:
+        _rewrite(snapshot, text, raw)
+    except OSError as e:
+        return f"check: could not save unchecked lists ({e}). Review the earlier summary before continuing."
+    return "\n".join(notes)
 
 
 def _refusal(bad, files, n, ev):
@@ -726,16 +791,32 @@ def _refusal(bad, files, n, ev):
     return "\n".join(out)
 
 
+def _checked_line(item, rule, m, p):
+    """Apply the same timestamp and marks to new lines and lines put back from an earlier file."""
+    names = names_not_said(p["label"], p["quote"]) if rule else []
+    dropped = item.endswith(" " + DROPPED_MARK)
+    base = item[:-len(DROPPED_MARK)].rstrip() if dropped else item
+    if rule:
+        base = re.sub(r"\s*\|\s*" + re.escape(READING) + r"[^|]*$", "", base)
+    else:
+        for mark in (UNCHECKED, PARTIAL):
+            if base.endswith(" " + mark):
+                base = base[:-len(mark)].rstrip()
+    if m and m["ts"] and p["stamp"]:
+        head, sep, rest = base.rpartition(f"| {p['stamp']} |")
+        base = f"{head}| {when(m['ts'])} |{rest}" if sep else base
+    if names:
+        base += f" | {READING} {', '.join(names)}"
+    if p.get("unchecked"):
+        base += " " + p["unchecked"]
+    return base + (" " + DROPPED_MARK if dropped else ""), names
+
+
 def _apply(text, bad, passed, files, notes):
     """Move the failing lines, and mark names the user did not say."""
     edits = [(s, e, "") for s, e, *_ in bad]
     for start, end, item, _, rule, m, p in passed:
-        names = names_not_said(p["label"], p["quote"]) if rule else []
-        base = re.sub(r"\s*\|\s*" + re.escape(READING) + r"[^|]*$", "", p.get("fixed") or item)
-        if m["ts"] and p["stamp"] and not p.get("fixed"):  # the time comes from the transcript, not from the summary
-            head, sep, rest = base.rpartition(f"| {p['stamp']} |")
-            base = f"{head}| {when(m['ts'])} |{rest}" if sep else base
-        want = base + (f" | {READING} {', '.join(names)}" if names else "")
+        want, names = _checked_line(p.get("fixed") or item, rule, m, p)
         if want != item:
             edits.append((start, end, f"- {want}\n"))
         if names:
@@ -744,8 +825,8 @@ def _apply(text, bad, passed, files, notes):
     for start, end, new in sorted(edits, reverse=True):
         text = text[:start] + new + text[end:]
     for rx in (RULES_RE, REQUESTS_RE):
-        sec = rx.search(text)
-        if sec and any(b[4] == (rx is RULES_RE) for b in bad) and not sec.group(1).strip():
+        sec = rx.search(without_fences(text))
+        if sec and any(b[4] == (rx is RULES_RE) for b in bad) and not text[sec.start(1):sec.end(1)].strip():
             text = text[:sec.start(1)] + "none\n\n" + text[sec.end(1):]
     text = _add(text, UNCONFIRMED_RE, UNCONFIRMED_SECTION,
                 [f"({'rule' if rule else 'request'}) {item}" for _, _, item, _, rule, _, _ in bad])
@@ -758,56 +839,232 @@ def _apply(text, bad, passed, files, notes):
     return text
 
 
-def old_lines(snapshot, ev):
-    """[(rule?, item, line ready to keep or "", message)] of an earlier summary's rules and requests."""
-    text, out = read_text(snapshot), []
+def old_lines(text, ev):
+    """[(rule?, item, line ready to keep or "", message, fields)] of an earlier summary's rules and requests."""
+    out = []
     for rx, rule in ((RULES_RE, True), (REQUESTS_RE, False)):
         for _, _, item in lines_of(text, rx):
+            if ev is None:
+                out.append((rule, item, "" if rule else item, None, parse_line(item, rule)))
+                continue
             why, m, p = line_problem(item, rule, ev)
-            keep = item if not why else ""
+            keep = _checked_line(item, rule, m, p)[0] if not why else ""
             if why and not p["id"]:  # written before 0.31.0: the user's words in quotes, no id
                 keep = repaired(item, rule, p, ev)
-                m = line_problem(keep, rule, ev)[1] if keep else m
-            out.append((rule, item, keep, m))
+                if keep:
+                    _, m, p = line_problem(keep, rule, ev)
+            out.append((rule, item, keep, m, p))
     return out
 
 
-def _carry(text, snapshot, ev, notes):
-    """Lines of the earlier summary that are nowhere in this one: a proven request, or a proven "always" rule, goes
-    back; an unproven one is listed as not confirmed. A proven rule about one task ends with its task."""
-    from resume import DROPPED_MARK, _flat, _words_of
-    prev = snapshot_ref(front(text).get("previous_snapshot"), snapshot)
-    if not prev:
-        return text
-    back, lost = {True: [], False: []}, []
-    here, ids = _flat(text), {i.lower() for i in ANY_ID.findall(text)}
-    for rule, item, keep, m in old_lines(prev, ev):
-        if m and keep and m["id"] in ids:
+# Only this section can close an item. A translated heading can keep the invisible tag.
+DONE_RE = section_re(r"## (?!Requests not done yet\b|Not confirmed\b|Standing rules\b|Promises of Claude\b|Already settled\b)"
+                     r"(?:(?:What was done|O que foi feito|Lo que se hizo|Ce qui a été fait)\b|[^\n]*<!-- save-clear:done -->)")
+PROMISE_END = re.compile(r"\b(?:done|completed|fulfilled|gave up|given up|abandoned|cancelled|canceled)\b")
+NEGATED = re.compile(
+    r"\b(?:(?:not|never|\w+n't) (?:yet |been )*(?:finished|resolved|" + PROMISE_END.pattern + r")"
+    r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
+    r"|no (?:se |fue |esta |se ha )?(?:hizo|(?:hech|terminad|completad|cancelad)[oa]s?)"
+    r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
+
+
+def _identity(s):
+    """Keep distinctions such as ト vs ド that the forgiving transcript search folds away."""
+    return unicodedata.normalize("NFC", " ".join(s.translate(_SAME).casefold().split()))
+
+
+def _done(text):
+    """Entries indexed by id. Never join words from one entry to an id in another."""
+    out = {}
+    for _, _, entry in lines_of(text, DONE_RE):
+        words = _identity(ANY_ID.sub(" ", entry))
+        ids = set(ANY_ID.findall(entry.lower()))
+        for mid in ids:
+            out.setdefault(mid, []).append((words, ids))
+    return out
+
+
+def _closed(done, mid, quote, items, collisions=(), message=None):
+    """Four consecutive words (all for a short quote), unique among items named in this entry."""
+    if mid not in done:
+        return False
+    subject = quote
+    if "." in mid:  # a button: the question is Claude's
+        subject = button_answer(quote, message["question"] if message else "") or (message["text"] if message else quote)
+    fold = _identity if CJK.search(subject) else norm
+    words = re.findall(r"\w+", fold(subject))
+    size = min(4, len(words))
+    if not size:
+        return False
+    for entry, ids in done[mid]:
+        status = re.sub(r'"[^"]*"', " ", norm(entry).replace(norm(quote), " "))
+        if NEGATED.search(status):
             continue
-        if rule and keep:
-            if ALWAYS.search(norm(parse_line(item, True)["scope"])):
-                back[True].append(keep)
-        elif rule:
-            if not _still_there(item, text):
-                lost.append(f"(rule) {item}")
-        elif not all(w in here for w in _words_of(item)):
-            if keep:
-                back[False].append(keep if DROPPED_MARK in keep else f"{keep} {DROPPED_MARK}")
-            else:
-                lost.append(f"(request) {item}")
+        if mid.startswith("p-") and not PROMISE_END.search(status):
+            continue
+        others = [q for i, q in items if i in ids and (i, q) != (mid, quote)]
+        rivals = [" " + " ".join(re.findall(r"\w+", fold(q))) + " " for q in (*others, *collisions)]
+        line = " " + " ".join(re.findall(r"\w+", fold(entry))) + " "
+        for i in range(len(words) - size + 1):
+            piece = " " + " ".join(words[i:i + size]) + " "
+            if piece in line and not any(piece in q for q in rivals):
+                return True
+    return False
+
+
+def _dropped(item):
+    return item if item.endswith(" " + DROPPED_MARK) else f"{item} {DROPPED_MARK}"
+
+
+NOTE_DATE = re.compile(r"\|\s*(\d{4}-\d\d-\d\d \d\d:\d\d)\s*(?=\||$)")
+ARCHIVE = re.compile(r"^## More results from this save \((\d{1,10})\)$", re.M)
+MORE = re.compile(r"\((\d{1,10}) more settled items in earlier summaries\)")
+
+
+def _notes_in(text, rx, previous=()):
+    """Claude's notes by (id, subject), plus the spans to replace. Leave malformed lines alone."""
+    rows, spans, more = {}, [], 0
+    known = {subject: mid for mid, subject in previous}
+    promise = rx is PROMISES_RE
+    prefix = "p-" if promise else "s-"
+    for start, end, item in lines_of(text, rx):
+        count = MORE.fullmatch(item) if not promise else None
+        if count:
+            more = int(count.group(1))
+            spans.append((start, end))
+            continue
+        dates = list(NOTE_DATE.finditer(item))
+        if not dates or item.startswith("|"):
+            continue
+        date = dates[-1]
+        body, rest = item[:date.start()].strip(), item[date.end() + 1:].strip()
+        subject, arrow, result = body.partition("->") if not promise else (body, "", "")
+        subject = " ".join(subject.split())
+        if not subject or (not promise and not (arrow and result.strip())):
+            continue
+        mid, _, state = rest.partition("|")
+        valid_id = re.fullmatch(prefix + "[0-9a-f]{8}", mid.strip(), re.I)
+        if not promise and (state or (mid and not valid_id)):
+            continue  # unknown fields on a settled line: leave the original intact
+        if not valid_id:
+            mid = known.get(subject) or prefix + hashlib.sha256(subject.encode("utf8")).hexdigest()[:8]
+            state = rest.lstrip("|")
+        mid = mid.strip().lower()
+        stamp = date.group(1)
+        row = f"{body} | {stamp} | {mid}"
+        if promise:
+            row += " | " + (state.strip() or "open")
+        key = mid, subject
+        if key not in rows or stamp >= rows[key][0]:
+            rows[key] = stamp, row
+        spans.append((start, end))
+    return rows, spans, more
+
+
+def _settled(rows, old, more):
+    """Newest first. Count the bullets, newlines and the one overflow note against both limits."""
+    for key, value in old.items():
+        if key not in rows or rows[key][0] < value[0]:
+            rows[key] = value
+    keep, saved, size = [], [], 1  # allow a blank line before the next heading
+    for key in sorted(rows, key=lambda k: rows[k][0], reverse=True):
+        row = rows[key][1]
+        if len(keep) < 20 and size + len(row) + 3 <= 4000:
+            keep.append(key)
+            size += len(row) + 3
+        elif rows[key] == old.get(key):
+            more += 1
+        else:  # A new result with no earlier copy must stay in this file.
+            saved.append(row)
+    while more:
+        note = f"({more} more settled items in earlier summaries)"
+        if len(keep) < 20 and size + len(note) + 3 <= 4000:
+            return [rows[k][1] for k in keep] + [note], saved
+        key = keep.pop()
+        size -= len(rows[key][1]) + 3
+        if rows[key] == old.get(key):
+            more += 1
+        else:
+            saved.insert(0, rows[key][1])
+    return [rows[k][1] for k in keep], saved
+
+
+def _claude_notes(text, earlier, done, notes):
+    """These sections never go through the user quote check. The latest result wins."""
+    for rx, heading in ((PROMISES_RE, PROMISES_SECTION), (SETTLED_RE, SETTLED_SECTION)):
+        old, _, more = _notes_in(earlier, rx)
+        rows, spans, _ = _notes_in(text, rx, old)
+        if rx is SETTLED_RE:
+            more += sum(map(int, ARCHIVE.findall(without_fences(earlier))))
+        if not rows and not old and not more:
+            continue
+        for start, end in reversed(spans):
+            text = text[:start] + text[end:]
+        if rx is PROMISES_RE:
+            for (mid, subject), (_, row) in old.items():
+                if (mid, subject) not in rows and not _closed(done, mid, subject, old):
+                    rows[mid, subject] = "", _dropped(row)
+                    notes.append(f"check: an open promise of Claude was put back: {subject}")
+            text = _add(text, rx, heading, [row for _, row in rows.values()])
+            continue
+        items, saved = _settled(rows, old, more)
+        text = _add(text, rx, heading, items)
+        if saved:
+            text = _add(text, None, f"## More results from this save ({len(saved)})", saved)
+    return text
+
+
+def _carry(text, snapshot, ev, notes):
+    """Match each quoted item in its own list. Merely mentioning its id or words elsewhere proves nothing."""
+    prev = snapshot_ref(front(text).get("previous_snapshot"), snapshot)
+    earlier = read_text(prev) if prev else ""
+    done = _done(text) if ev is not None else {}
+    text = _claude_notes(text, earlier, done, notes)
+    if not earlier:
+        return text, False
+    back, lost = {True: [], False: []}, []
+    listed = set()
+    for rx, rule in ((RULES_RE, True), (REQUESTS_RE, False)):
+        for _, _, item in lines_of(text, rx):
+            p = parse_line(item, rule)
+            listed.add((rule, p["id"], _identity(p["quote"])))
+    old = old_lines(earlier, ev)
+    quotes = {(mid, q) for _, mid, q in listed} | {(p["id"], _identity(p["quote"])) for *_, p in old}
+    unconfirmed = {item for _, _, item in lines_of(text, UNCONFIRMED_RE)}
+    unproven = False
+    for rule, item, keep, m, p in old:
+        if not keep:
+            row = f"({'rule' if rule else 'request'}) {item}"
+            if row not in unconfirmed and not (rule and _still_there(item, text)):
+                lost.append(row)
+            continue
+        mid, quote = p["id"], _identity(p["quote"])
+        key = rule, mid, quote
+        if key in listed:
+            continue
+        listed.add(key)
+        if mid in done:
+            rivals = [x["text"] for x in ev.candidates(mid) if x is not m]
+            if _closed(done, mid, quote, quotes, rivals, m):
+                continue
+        if rule and not ALWAYS.search(norm(p["scope"])):
+            notes.append(f'check: task rule "{p["quote"]}" ({p["scope"]}, {mid}) disappeared. Check that its task ended.')
+            continue
+        unproven |= not m
+        back[rule].append(_dropped(keep))
     text = _add(text, RULES_RE, RULES_SECTION, back[True])
     text = _add(text, REQUESTS_RE, REQUESTS_SECTION, back[False])
     text = _add(text, UNCONFIRMED_RE, UNCONFIRMED_SECTION, lost)
     for rule, name in ((True, "standing rule"), (False, "open request")):
         if back[rule]:
             notes.append(f"check: {len(back[rule])} {name}(s) of the earlier summary were nowhere in this one, so they were put "
-                         "back, checked against the user's messages. If one is done or the user cancelled it, say so in the "
-                         "snapshot with its id and take it off the list; else leave it:\n"
+                         "back. If one is done or the user cancelled it, say so in "
+                         '"What was done" with its id and quoted words and take it off the list; else leave it:\n'
                          + "\n".join(f"- {i}" for i in back[rule]))
     if lost:
-        notes.append(f"check: {len(lost)} line(s) of the earlier summary have no message of the user behind them. They are "
+        notes.append(f"check: {len(lost)} line(s) of the earlier summary have no message the check could verify. They are "
                      f'now under "{UNCONFIRMED_SECTION}":\n' + "\n".join(f"- {i}" for i in lost))
-    return text
+    return text, unproven
 
 
 # ----- for `save-clear messages` and `save-clear dir` -----
@@ -891,15 +1148,28 @@ def dir_text(session_id, previous):
         out.append(f"user messages: {len(t['messages'])} in this session, read them all with `save-clear messages`"
                    + (f"\ncompacted: {compacted_text(t['compactions'])}. Take rules and requests from `save-clear messages`, "
                       "never from the compaction's summary" if t["compactions"] else ""))
-    rules, requests = [], []
-    for rule, item, keep, m in old_lines(previous, ev) if previous else []:
-        (rules if rule else requests).append(f"- proven: {keep}" if keep else f"- NOT proven: {item}")
+    rules, requests, unchecked = [], [], []
+    earlier = read_text(previous) if previous else ""
+    for rule, item, keep, m, _ in old_lines(earlier, ev):
+        if keep and not m:
+            unchecked.append(f"- {keep}")
+        else:
+            (rules if rule else requests).append(f"- proven: {keep}" if keep else f"- NOT proven: {item}")
     for name, rows, section in (("standing rules", rules, RULES_SECTION), ("open requests", requests, REQUESTS_SECTION)):
         if rows:
             out.append(f"{name} in previous_snapshot ({len(rows)}; keep a proven one under \"{section}\" while it holds and is not "
                        "done or cancelled; for one NOT proven, look for the user's words with `save-clear messages --snapshot "
                        f"\"{previous}\" --search \"<word>\"`, else put it under \"{UNCONFIRMED_SECTION}\"):")
             out += rows
+    if unchecked:
+        out += ["Unchecked open requests in previous_snapshot (keep marked until proven):"] + unchecked
+    for rx, heading in ((PROMISES_RE, PROMISES_SECTION), (SETTLED_RE, SETTLED_SECTION)):
+        rows, _, more = _notes_in(earlier, rx)
+        if rows or more:
+            out.append(f"{heading[3:]} in previous_snapshot (Claude's own notes):")
+            out += [f"- {row}" for _, row in rows.values()]
+            if more:
+                out.append(f"({more} more settled items in earlier summaries)")
     return "\n".join(out)
 
 

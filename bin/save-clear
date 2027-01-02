@@ -182,9 +182,7 @@ def cmd_arm_resume(args):
             ok, checks = evidence.check(snap, session_id)
         except Exception as e:  # never lose the save to a bug here: the resume then calls the rules unchecked
             log("evidence", f"check failed: {e!r}")
-            evidence.uncheck(snap)
-            ok, checks = True, ("check: the rules and requests could not be checked (see the save-clear log); the next session is "
-                                "told so.")
+            ok, checks = True, evidence.uncheck(snap)
         if not ok:
             print(checks, file=sys.stderr)
             return 1
