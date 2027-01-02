@@ -15,8 +15,8 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
 from common import (BIN, RESUME_FLAG, RESUME_TURN_DIR, auto_clear_marker, cut_off_subagents, log, now_ms,  # noqa: E402
-                    process_start_ms, read_hook_input, read_json, tmux_bin, resume_turn_marker, run_hook_command, save_config, save_pointer,
-                    seed_user_config, subagent_dir, transcript_of, write_json)
+                    process_start_ms, read_hook_input, read_json, tmux_bin, open_question_path, resume_turn_marker, run_hook_command, save_config, save_pointer,
+                    seed_user_config, subagent_dir, transcript_of, user_messages_since, write_json)
 
 T3_WAIT_S = 4  # the hook has 10 s (hooks.json), on_resume_command up to 5; a miss falls back to the first message
 RECENT_CUT_MS = 30 * 60 * 1000  # a dead subagent older than this counts only if the snapshot names it
@@ -105,6 +105,26 @@ def type_resume_after_manual_clear(hook):
     return True
 
 
+def closed_question(hook, entry):
+    """The questions of a dialog the idle trigger closed in the session that was cleared, or []. Used once.
+    Dropped when the user wrote something after it was closed."""
+    old = entry.get("session_id") or ""
+    path = open_question_path(old)
+    q = read_json(path) if old and os.path.exists(path) else None
+    if not isinstance(q, dict):
+        return []
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    tp = hook.get("transcript_path") or ""
+    old_tp = os.path.join(os.path.dirname(tp), old + ".jsonl") if tp else ""
+    if user_messages_since(old_tp if os.path.exists(old_tp) else transcript_of(old), int(q.get("ts") or 0)):
+        return []
+    log("resume", f"the question closed in {old[:8]} is asked again in the 2nd message")
+    return q.get("questions") or []
+
+
 def emit(context, message=""):
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": context}}
     if message:
@@ -137,8 +157,9 @@ def main():
         "SAVE_CLEAR_SNAPSHOT": entry["snapshot"], "SAVE_CLEAR_SESSION_ID": hook.get("session_id") or "",
         "SAVE_CLEAR_PREVIOUS_SESSION_ID": entry.get("session_id") or "",
         "SAVE_CLEAR_PROJECT_DIR": hook.get("cwd") or ""}, timeout=5)
+    question = closed_question(hook, entry)
     text = resume.resume_text(entry["snapshot"], extra if rc == 0 else "", hook.get("session_id") or "",
-                              cut_off(hook, entry))
+                              cut_off(hook, entry), question)
     if not text:
         if wake:
             emit(wake)
@@ -146,7 +167,10 @@ def main():
     if hook.get("session_id"):  # the resume turn may not ask questions (hooks/resume_turn_guard.py)
         try:
             os.makedirs(RESUME_TURN_DIR, exist_ok=True)
-            write_json(resume_turn_marker(hook["session_id"]), {"ts": now_ms(), "snapshot": entry["snapshot"]})
+            marker = {"ts": now_ms(), "snapshot": entry["snapshot"]}
+            if question:
+                marker["pending"] = True  # a decision is waiting: the 2nd message follows, no need to ask for it
+            write_json(resume_turn_marker(hook["session_id"]), marker)
         except OSError as e:
             log("resume", f"resume-turn marker not written: {e!r}")
     typed = type_resume_after_manual_clear(hook)

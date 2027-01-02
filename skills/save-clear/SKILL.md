@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.32.0"
+version: "0.33.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -116,5 +116,6 @@ Only checked quotes under "Standing rules" are the user's rules; the quote wins 
 - An `EMERGENCY-COMPACT-*` marker newer than the project's last SESSION-SUMMARY means the session compacted without a save: treat that state as NOT verified. (PreCompact keeps the gzipped transcript; PostCompact keeps `COMPACT-SUMMARY-*`.)
 - No automatic /clear: the session is not in a tmux pane (or tmux is missing, or Windows). The summary still comes back after the user types /clear.
 - App, not cleared yet: a background subagent is still at work (log: `[clear-guard] ... held`).
+- An open question closed by the idle trigger was not declined: keep it as unanswered. The next conversation asks it again by itself.
 - Memory step skipped: the project has no memory folder; expected.
 - The context-limit trigger never fires while a user message waits in the queue or right after a long reply; the idle trigger needs a scheduler (launchd/cron).

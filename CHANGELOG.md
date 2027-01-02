@@ -2,6 +2,19 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.33.0 (2027-01-02)
+
+Idle trigger: it now acts before Claude Code compacts an idle session by itself (about 54 minutes after the last reply).
+
+- Fix: the clock is the last message of the conversation, not the transcript file's time. Claude Code adds bookkeeping records to the file for hours, so a session could look active until it was compacted, and the same skip was logged every hour.
+- A run waits for a session that is about to reach the limit, so it acts at 50 minutes and not up to 2 minutes later. `install.sh --idle --interval N` tells the job its interval.
+- Fix: a session with only silent background shells (a server, a listener) was skipped without a word, because `claude agents` calls it `busy`. The `/clear` helper knows the difference too. Running subagents and growing output still hold the save.
+- A draft in the prompt no longer blocks the save: its text is copied to disk, Claude Code's stash holds it, and it is back in the prompt after the `/clear`, not submitted. Drafts with pasted text or images are left alone, with one notification.
+- An open question with no answer yet is closed and asked again after the `/clear`. Permission prompts and half-answered questions are never touched.
+- Every session past the limit that is not asked gets one log line per reason and idle stretch.
+- Fix: the "clear now?" helper could submit a draft. When a question opens while there is text in the prompt, Claude Code keeps the keyboard in the prompt, and the helper's Enter sent that text. It now presses nothing in that case.
+- Fix: after a compaction with nothing said since, the idle trigger used the context size from before it.
+
 ## 0.32.1 (2027-01-02)
 
 - Unfinished statuses such as "still open", "started working on it" or "TODO add tests" keep a request open. When a status is unclear, the item stays listed: an item that comes back is marked, one that closes by mistake is lost.

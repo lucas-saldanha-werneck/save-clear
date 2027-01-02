@@ -8,7 +8,8 @@ Started detached by the Stop hook. Modes:
 
 Safety rules:
 - Types only when the session is idle (`claude agents --json` says idle, no "esc to interrupt")
-  and the prompt is EMPTY. It never erases a draft.
+  and the prompt is EMPTY. It never erases a draft. One exception: the draft the idle trigger already
+  copied to disk (lib/draft.py), unchanged, goes into Claude Code's own stash and comes back after Enter.
 - tmux: before every key, the Claude process in the target must be the session from the flag
   (same sessionId) and the same pid as at the first check. Otherwise it refuses, logs REFUSED,
   exits 3. Right before each Enter it checks again: same session and pid, idle, and the prompt
@@ -35,9 +36,10 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import draft  # noqa: E402
 from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why, is_terminal_reply,  # noqa: E402
-                    log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
-                    run_hook_command, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
+                    log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_holds, prompt_text, ps_parents, resume_msg,
+                    run_hook_command, session_status, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
                     write_clear, write_json, auto_clear_marker)
 
 CLAUDE = claude_bin()
@@ -129,7 +131,56 @@ if CHECK:
 EXPECT = {"sid": sid, "pid": None}  # who must be in the target before every key
 
 
+LIFTED = {"path": ""}  # the user's draft is in Claude Code's stash until the next submit
+
+
+def lift():
+    """Move the carried draft out of the prompt, if there is one. (ok, why)."""
+    if DRY or prompt_block(screen()) == "":
+        return True, ""
+    d = draft.carried(EXPECT["pid"])
+    if not d:
+        return False, "draft"
+    why = draft.stash(keys, screen, d["text"])
+    if why:
+        return False, f"draft ({why})"
+    LIFTED["path"] = d["path"]
+    return True, ""
+
+
+def put_back():
+    """Nothing was submitted after a lift(): bring the draft back."""
+    if LIFTED["path"] and draft.unstash(keys, screen):
+        LIFTED["path"] = ""
+
+
+def draft_back():
+    """After a submit the stash returns by itself. Wait for it; type it from the copy only when the prompt
+    is empty and no stash is left. Never presses Enter."""
+    d = draft.carried(EXPECT["pid"])
+    if DRY or not d:
+        return
+    LIFTED["path"] = ""
+    if draft.wait_for(screen, lambda s: prompt_holds(s, d["text"]), 6):
+        log("the user's draft is back in the prompt, not submitted")
+        return
+    s = screen()
+    ag, _ = ours()
+    if ag and draft.empty(s) and not draft.has_stash(s) and not new_messages() \
+            and draft.type_back(keys, screen, d["text"]):
+        log("the user's draft was typed back into the prompt from its copy, not submitted")
+        return
+    if draft.has_stash(s):
+        log("the user's draft is still in Claude Code's stash; it returns with the next message")
+        return
+    log(f"the user's draft is not in the prompt; its text is in {d['path']}")
+    if draft.empty(s):  # otherwise the user is already writing there
+        notify(f"save-clear: a draft could not be put back in the prompt. Its text is in {d['path']}")
+
+
 def refuse(why):
+    if LIFTED["path"]:
+        why += f". The user's draft is in Claude Code's stash (Ctrl+S on an empty prompt) and in {LIFTED['path']}"
     log(f"REFUSED: {why}. Typed nothing; flag not re-armed. Type /clear by hand in the right session.")
     notify(f"save-clear: did not clear - {why}")
     sys.exit(3)
@@ -385,9 +436,8 @@ def ready_for_enter(text):
     s = screen()
     if "esc to interrupt" in s:
         return False, "busy"
-    p = prompt_block(s)
-    if p is None or squash(p) != squash(text):
-        return False, f"the prompt holds {p!r}, not the typed text"
+    if not prompt_holds(s, text):
+        return False, f"the prompt holds {prompt_block(s)!r}, not the typed text"
     return True, ""
 
 
@@ -395,10 +445,10 @@ def erase_typed(text):
     """Erase `text` from the prompt, only if the pane still runs the expected session and the prompt
     holds exactly `text` (so a draft of the user's is never touched). True = erased."""
     ag, _ = ours()
-    p = prompt_block(screen())
-    if ag is None or p is None or squash(p) != squash(text):
+    if ag is None or not prompt_holds(screen(), text):
         return False
     keys(*["BSpace"] * len(text))
+    put_back()
     return True
 
 
@@ -420,10 +470,12 @@ def press_enter(text):
         msgs = new_messages()  # a message can arrive during the pause between typing and Enter
         if msgs:
             keys(*["BSpace"] * len(text))  # the prompt holds exactly our text (just checked): erase it
+            put_back()
             rearm(f"new message while /clear was in the prompt ({msgs[-1][:40]!r}); Enter not sent", count=False)
             notify("save-clear: a message arrived after the save, so the session was not cleared.")
             sys.exit(0)
     keys("Enter")
+    LIFTED["path"] = ""
     return True
 
 
@@ -432,9 +484,10 @@ def idle(ag):
     a subagent's own): the turn's end record is the newest main-thread record. That work survives
     /clear and a subagent's result reaches the new conversation (checked on 2.1.322), so it never
     holds the /clear. The callers still check the screen for "esc to interrupt" and an empty prompt."""
-    if ag.get("status") == "idle":
+    status = session_status(ag)
+    if status in ("idle", "shell"):  # shell = only background shells run; `claude agents` calls that busy
         return True
-    if ag.get("status") != "busy":  # "waiting": a permission prompt or question is open (also a subagent's)
+    if status != "busy":  # "waiting": a permission prompt or question is open (also a subagent's)
         return False
     ended, n = turn_over(transcript)
     if ended and not EXPECT.get("bg_logged"):
@@ -466,7 +519,9 @@ def free():
         log(f"the prompt held only a terminal reply ({p[:40]!r}); erased it")
         return False, "terminal-reply"
     if p:
-        return False, draft_why(s)
+        d = draft.carried(EXPECT["pid"])
+        if not (d and prompt_holds(s, d["text"])):
+            return False, draft_why(s)
     return True, ""
 
 
@@ -498,11 +553,8 @@ def stop_if_new(step):
         armed = rearm(f"{step}: subagent result after the save ({reports[-1][0]})", count=False)
     ok, _ = free()
     if armed and ok:
-        text = trigger() if msgs else trigger_reports(reports)
-        keys("-l", text)
-        time.sleep(1)
-        press_enter(text)
-        log("asked Claude to save what came after")
+        sent, why = type_line(trigger() if msgs else trigger_reports(reports))
+        log("asked Claude to save what came after" if sent else f"could not ask Claude to save what came after ({why})")
     sys.exit(0)
 
 
@@ -510,6 +562,8 @@ def type_line(text):
     """Types only if the pane still runs the expected session with an empty prompt; Enter only if
     it still does and the prompt holds exactly `text`."""
     ok, why = free()
+    if ok:
+        ok, why = lift()
     if not ok:
         return False, why
     keys("-l", text)
@@ -603,6 +657,8 @@ def run_tmux():
         return 1
     log(f"/clear confirmed (sessionId {short(EXPECT['sid'])} -> {short(new_sid)}, same process pid {EXPECT['pid']})")
     EXPECT["sid"] = new_sid
+    if draft.carried(EXPECT["pid"]):
+        draft.wait_for(screen, lambda s: not draft.empty(s), 3)  # the stash comes back a moment after the submit
 
     # 3) Resume request (wait for the new session to be ready)
     time.sleep(2)
@@ -618,9 +674,10 @@ def run_tmux():
         log("resume request not sent: the session was not free within 30 s")
         return 1
     time.sleep(3)
-    if squash(prompt_block(screen())) == squash(RESUME_MSG):  # Enter swallowed by the paste
+    if prompt_holds(screen(), RESUME_MSG):  # Enter swallowed by the paste
         press_enter(RESUME_MSG)
     log("sent /clear (confirmed) + resume request")
+    draft_back()
     notify("save-clear: session saved and cleared.", success=True)
     return 0
 
@@ -672,8 +729,9 @@ def run_followup():
         log(f"{what} not sent: the session was not free within 60 s")
         return 1
     time.sleep(3)
-    if squash(prompt_block(screen())) == squash(msg):  # Enter swallowed by the paste
+    if prompt_holds(screen(), msg):  # Enter swallowed by the paste
         press_enter(msg)
+    draft_back()
     log("sent the resume request after a manual /clear" if resume_mode else "sent the 2nd message (pending questions)")
     return 0
 

@@ -5,6 +5,7 @@ The flag records who armed it, so only that session gets the summary back:
 With resumes pending from several sessions, the file holds a list and each session takes only its
 own entry. A global flag would hand the summary to whichever session starts first, in any folder.
 """
+import json
 import os
 import re
 import time
@@ -368,7 +369,7 @@ def cut_off_text(agents):
             "undone (sending, posting, applying, paying): check first, and ask the user if you cannot tell.", ""]
 
 
-def resume_text(snapshot_path, extra="", session_id="", cut_off=()):
+def resume_text(snapshot_path, extra="", session_id="", cut_off=(), question=()):
     try:
         with open(snapshot_path, encoding="utf8") as f:
             summary = f.read()
@@ -396,6 +397,11 @@ def resume_text(snapshot_path, extra="", session_id="", cut_off=()):
               "no extra text about it). When the turn ends, save-clear sends you a second message by itself "
               '("save-clear: pending questions"); ask the waiting decisions then, with AskUserQuestion. '
               "If no decision is waiting, do not run it: nothing follows the summary.", ""]
+    if question:
+        lines += ["OPEN QUESTION: a question dialog was waiting for the user when the idle save closed it. The user did NOT "
+                  "answer or decline it. Say in the summary that it is still open. The second message follows by itself "
+                  "(no need to run the command above); then ask it again with AskUserQuestion, exactly as it was: "
+                  + json.dumps({"questions": question}, ensure_ascii=False), ""]
     if answers_given(summary):
         lines += [f'The user sent messages during the save and you answered them, but the /clear wiped those answers '
                   f'from the screen (section "{ANSWERS_SECTION[3:]}" below). Right at the start of your first reply '
