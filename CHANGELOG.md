@@ -2,6 +2,11 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.32.1 (2027-01-02)
+
+- Unfinished statuses such as "still open", "started working on it" or "TODO add tests" keep a request open. When a status is unclear, the item stays listed: an item that comes back is marked, one that closes by mistake is lost.
+- "Server started successfully", "verified that the tests still pass" and the Spanish "todo funciona" close it.
+
 ## 0.32.0 (2027-01-02)
 
 - Each open request and each "always" rule now travels with its own case-sensitive quote. Request bullets count under any subheading in the request list. The script marks anything it puts back.
