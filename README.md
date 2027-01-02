@@ -685,8 +685,13 @@ idle trigger, run `./install.sh --uninstall` first (on Linux, remove the cron li
   change, the helper only skips the resume request. The desktop app session matching relies on the `CLAUDE_CODE_HOST_SESSION_ID` variable,
   which was not checked from inside the app here. IDE sessions were not tested live; matching them
   by process id assumes `/clear` there keeps the same process, as in the terminal.
-- The idle trigger is tested with a fake `claude agents --json`, a fake tmux and transcripts with
-  set modification times, and `install.sh` with a fake HOME and a fake `launchctl`. The real launchd
+- The idle trigger was run live on Claude Code 2.1.358 in throwaway tmux sessions, with a limit of seconds
+  instead of 50 minutes: bookkeeping writes to the transcript and a silent background shell (saved, cleared and
+  resumed), a running subagent, a draft, a permission prompt and a key pressed in an attached terminal (left
+  alone). The "clear now?" helper too: a draft in the prompt, and a permission prompt right after the question.
+  Output of a background task is looked for under the current conversation only: one started before an earlier
+  `/clear` does not hold the save (it survives the `/clear`).
+- In the unit tests it runs with a fake `claude agents --json`, a fake tmux and transcripts with set times, and `install.sh` with a fake HOME and a fake `launchctl`. The real launchd
   job was not loaded in the tests. On Windows, CI skips the tests that type into tmux and the
   `install.sh` tests.
 - The app log format was checked against a real macOS log. The Linux and Windows log paths were not.
