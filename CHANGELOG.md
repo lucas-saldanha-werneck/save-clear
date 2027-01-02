@@ -2,6 +2,10 @@
 
 Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
+## 0.32.1 (2027-01-02)
+
+- A status such as "still open" or "continua aberto" keeps a request open. "Server started successfully" and the Spanish "todo funciona" close it again.
+
 ## 0.32.0 (2027-01-02)
 
 - Each open request and each "always" rule now travels with its own case-sensitive quote. Request bullets count under any subheading in the request list. The script marks anything it puts back.

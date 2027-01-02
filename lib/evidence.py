@@ -876,9 +876,9 @@ NEGATED = re.compile(
     r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
     r"|no (?:se |fue |esta |se ha )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
-DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|(?:a)?waiting|todo(?! (?:list|hech|ok)\w*)|wip|"
-                   r"in progress|ongoing|blocked|unfinished|incomplete|started|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
-                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|(?:iniciad|comecad)[oa]|no se|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b|[?\u274c]|~~|^\W*(?:no|open|abert[oa])\W*$")
+DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|(?:a)?waiting|to-?do (?:after|before|when|later|next)|wip|"
+                   r"in progress|ongoing|blocked|unfinished|incomplete|still|remains|ainda|continua|segue|sigue|permanece|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
+                   r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|no se|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa]|to-?do|started|iniciad[oa]|comecad[oa])\W*$")
 
 
 def _positive(entry, subject, promise):
