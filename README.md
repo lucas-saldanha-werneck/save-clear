@@ -241,18 +241,23 @@ later summary copies it. Since 0.31.0 a script checks this instead of trusting t
   sets the flag to `no` only if a line kept in the lists still lacks proof. The script marks unchecked
   requests until proven and moves unproven rules to "Not confirmed". If the check itself fails,
   it warns you, marks the summary unchecked and recovers what it can from the earlier lists.
-- Each request and each "always" rule must keep its own message id and quote in its list. The script
-  restores missing items with `[left the list without a word, check]`. It still looks up quotes from
-  summaries written before 0.31.0 to recover missing ids. Repeating the words without an id in a new
-  summary could hide another request with the same words, so it never closes one.
+- Each request and each "always" rule must keep its own message id and quote in its list. Case matters
+  here, so `curl -i` and `curl -I` stay distinct. Request bullets count under any subheading of
+  `## Requests not done yet`. The script restores missing items with `[left the list without a word, check]`.
+  It still looks up quotes from summaries written before 0.31.0 to recover missing ids.
+  Repeating the words without an id could hide another request with the same words, so it never closes one.
 - To close an item, put its id and quote in one bullet or table row under `## What was done`.
   The heading can have a suffix such as "today". Keep `<!-- save-clear:done -->` when translating it.
-  A bullet can also cite a confirmation id or close several items. Each needs four consecutive words
-  of its own quote (all words if shorter). For buttons, use the answer. The phrase must distinguish
-  the item from others named in the entry, including messages whose short ids collide. If two
-  requests start with "run the tests on", include the platform too. A negated completion such as
-  "isn't done" outside the quote keeps the item open. Fences, subheadings and other sections
-  separate entries.
+  The id and exact quote alone suffice for a request, even when the bullet wraps or the quote
+  contains `|`. Keep punctuation inside the quotes to distinguish requests such as "test C++" and
+  "test C#". For buttons, the answer must appear outside the question. You can add a status
+  and explain it: `done, 3 rounds; not tested on Windows` closes the item. A first clause with a
+  negation, a question or a doubt (`**not** done`, `pending`, `maybe`) keeps it open for review.
+- A bullet can also cite a confirmation id or close several items. A shortened quote needs four
+  consecutive words (all words if shorter) that distinguish the item from others named in the entry.
+  If two requests start with "run the tests on", include the platform too. The check considers id
+  collisions in transcripts it read to verify the lists. It skips searching older transcripts just
+  for collisions. Fences, subheadings and other sections separate completion entries.
 - The summary says whether the session compacted (`compacted:`), and one that names a `COMPACT-SUMMARY-*`
   or `EMERGENCY-COMPACT-*` file is refused.
 - A name in the rule that the quote does not have is marked on the line (`not in the quote: Alice`).
@@ -287,6 +292,7 @@ The resume names open promises separately. A missing promise comes back with the
 missing request. To retire it, use the same id and words convention under "What was done" and
 include `done` or `given up`, even in a translation.
 
+Use a spaced arrow between the test and its result, as in `user->login() -> passed`.
 Settled results come back newest first. Check them before relying on them. The section holds up to
 20 lines and 4,000 characters including one count of items left in earlier summaries. If new results
 alone overflow the limit, the file keeps the extras under "More results from this save".

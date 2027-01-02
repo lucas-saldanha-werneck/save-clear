@@ -631,7 +631,6 @@ class QuotedRules(Base):
         old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open')
         s = self.snap(previous=old, requests=f'- "do more" | {self.day} | u-00000002 | open',
                       extra='- "do it" u-00000001 done\n')
-        # Looking for id collisions after a match exhausts the chain.
         self.limited_check(s, "CHAIN_MAX = 1")
         self.assertIn("quotes_checked: yes", self.read(s))
         self.assertNotIn(DROPPED, self.read(s))
@@ -649,6 +648,83 @@ class QuotedRules(Base):
         s = self.snap(previous=old, extra='- done u-00000001 "do it", not on Friday\n'
                                          '- done p-12345678 "rerun tests", previously "not done"\n')
         self.assertNotIn(DROPPED, self.twice(s))
+
+    def test_only_clear_completions_retire_requests_and_promises(self):
+        self.chat(SID_A, self.typed("deploy to production"))
+        old = self.snap("a", requests=f'- "deploy to production" | {self.day} | u-00000001 | open',
+                        extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | p-12345678 | waiting\n")
+        for status in ("**not** done", "not complete", "_never_ actually done", "maybe done", "done?", "pending",
+                       "done _if_ approved", "**não** feito", "~~done~~", "❌", "**done**",
+                       "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
+            with self.subTest(status=status):
+                s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
+                                                 f'- p-12345678 "rerun tests": {status}\n')
+                self.ok(s)
+                self.assertEqual(self.read(s).count(DROPPED), 0 if "done," in status or status == "**done**" else 1 if "sem erros" in status else 2)
+
+    def test_button_answer_must_appear_outside_the_question(self):
+        question = "Should I run Windows or Linux?"
+        self.chat(SID_A, self.asked(question, "Linux"))
+        old = self.snap("a", requests=f'- "{question}" -> "Linux" | {self.day} | u-00000001.1 | open')
+        for result in ("Ran Windows", "done", '-> "Linux"', "Ran Linux"):
+            s = self.snap(previous=old, extra=f'- u-00000001.1 "{question}" — {result}\n')
+            self.assertEqual(DROPPED in self.twice(s), "Linux" not in result, result)
+
+    def test_case_distinguishes_flags_in_one_message(self):
+        self.chat(SID_A, self.typed("test curl -i. test curl -I"))
+        a, b = [f'- "test curl -{flag}" | {self.day} | u-00000001 | open' for flag in "iI"]
+        old = self.snap("a", requests=a + "\n" + b)
+        s = self.snap(previous=old, requests=a)
+        self.twice(s)
+        self.assertIn(b + " " + DROPPED, self.read(s))
+        s = self.snap(previous=old, extra='- u-00000001 "test curl -i"\n')
+        self.assertEqual(self.twice(s).count(DROPPED), 1)
+        self.assertIn(b + " " + DROPPED, self.read(s))
+
+    def test_requests_under_subheadings_are_checked_resumed_and_carried(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        req = f'- "send invoice" | {self.day} | u-00000001 | open'
+        old = self.snap("a", requests=f"none\n### Billing\n###### Today\n{req}")
+        self.assertRegex(self.twice(old), r'send invoice" \| \d{4}-\d\d-\d\d \d\d:\d\d')
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("The user asked for things", ctx)
+        s = self.snap(previous=old)
+        self.twice(s)
+        self.assertIn(req + " " + DROPPED, self.read(s))
+
+    def test_exact_quote_distinguishes_punctuation(self):
+        self.chat(SID_A, self.typed("test C++. test C#"))
+        rows = [f'- "test {lang}" | {self.day} | u-00000001 | open' for lang in ("C++", "C#")]
+        old = self.snap("a", requests="\n".join(rows))
+        s = self.snap(previous=old, extra='- done u-00000001 "test C++"\n')
+        self.assertEqual(self.twice(s).count(DROPPED), 1)
+        self.assertIn("test C#", self.section(s, "Requests not done yet"))
+
+    def test_wrapped_completion_with_a_quoted_pipe(self):
+        self.chat(SID_A, self.typed("run ls | grep foo"))
+        old = self.snap("a", requests=f'- "run ls | grep foo" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, extra='- u-00000001\n  "run ls | grep foo"\n')
+        self.assertNotIn(DROPPED, self.twice(s))
+
+    def test_settled_subject_can_contain_an_arrow(self):
+        rows = "".join(f"- user->{name}() -> {result} | {self.day} 12:00\n"
+                       for name, result in (("login", "passed"), ("logout", "failed")))
+        s = self.snap(extra=f"{SETTLED}\n{rows}")
+        self.assertEqual(len(set(re.findall(r"s-[0-9a-f]{8}", self.twice(s)))), 2)
+
+    def test_current_completion_does_not_read_old_transcripts(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        self.chat(SID_B, self.typed("old message"))
+        old = self.snap("a", sid=SID_B, requests=f'- "send invoice" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, extra='- done u-00000001 "send invoice"\n')
+        code = ("import sys; sys.path.insert(0, sys.argv[1] + '/lib'); import evidence\n"
+                "from unittest.mock import patch\n"
+                "with patch.object(evidence, 'read_transcript', wraps=evidence.read_transcript) as read:\n"
+                "    print(evidence.check(sys.argv[2])[0], read.call_count)")
+        r = subprocess.run([PY, "-c", code, ROOT, s], capture_output=True, text=True, cwd=self.proj,
+                           env=dict(self.env, CLAUDE_CONFIG_DIR=self.cfg))
+        self.assertEqual(r.stdout.strip(), "True 1", r.stderr)
+        self.assertNotIn(DROPPED, self.read(s))
 
     def test_button_question_alone_cannot_close_the_answer(self):
         question = "Should I run all tests on Windows?"
@@ -3687,12 +3763,12 @@ class AppClearWaitsForSubagents(Base):
             f.write(f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
         os.chmod(cli, 0o755)
         self.transcript(SID_A)
-        self.agent("a777", description="long research")
+        self.agent("a777-job", description="long research")
         self.arm(self.snapshot())
         r = self.run_py("bin/save-clear", ["arm-clear"], CLAUDE_CODE_ENTRYPOINT="t3-code", T3CODE_THREAD_ID="mcp:x",
                         T3CODE_CLI_PATH=cli, CLAUDE_CODE_SESSION_ID=SID_A)
         self.assertIn("mode=t3-wait", r.stdout)
-        self.assertIn("a777", r.stdout)
+        self.assertIn("a777-job", r.stdout)
         self.assertFalse(os.path.exists(marker), "no new thread while a subagent works")
 
     def test_arm_clear_in_the_app_waits_for_running_subagents(self):
@@ -3719,14 +3795,14 @@ class AppClearWaitsForSubagents(Base):
     def test_resume_names_subagents_a_clear_cut_off(self):
         self.transcript(SID_A)
         self.agent("a666", age_s=30, description="apply to job")  # last active before the new process started
-        self.agent("a777", finished=True, age_s=40)
+        self.agent("a777-job", finished=True, age_s=40)
         self.agent("aolder", age_s=7200)                         # died long ago and not in the snapshot
         self.arm(self.snapshot())
         ctx = self.session_start(int(time.time() * 1000) - 5000)
         self.assertIn("stopped mid-work", ctx)
         self.assertIn('a666 ("apply to job"', ctx)
         self.assertIn(os.path.join(self.projdir, SID_A, "subagents", "agent-a666.jsonl"), ctx)
-        self.assertNotIn("a777", ctx)
+        self.assertNotIn("a777-job", ctx)
         self.assertNotIn("aolder", ctx)
 
     def test_resume_in_the_same_process_does_not_warn(self):

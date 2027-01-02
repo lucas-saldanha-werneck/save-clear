@@ -261,14 +261,25 @@ def after_save(summary):
     return _lists_items(summary, AFTER_RE, AFTER_SECTION)
 
 
-def section_re(heading):
-    """A heading pattern and its body up to the next heading of any level."""
-    return re.compile("^" + heading + r"[^\n]*\n(.*?)(?=^[ \t]*#{1,6}(?:[ \t]|$)|\Z)", re.M | re.S | re.I)
+def section_re(heading, depth=6):
+    """A heading pattern and its body up to the next heading through the given depth."""
+    return re.compile("^" + heading + rf"[^\n]*\n(.*?)(?=^[ \t]*#{{1,{depth}}}(?:[ \t]|$)|\Z)", re.M | re.S | re.I)
 
 
-REQUESTS_RE = section_re(re.escape(REQUESTS_SECTION) + r"\b")
+REQUESTS_RE = section_re(re.escape(REQUESTS_SECTION) + r"\b", 2)
 PROMISES_RE = section_re(re.escape(PROMISES_SECTION) + r"\b")
 ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+(.*)$")
+
+
+def request_lines(body):
+    """Skip subheadings and their introductory prose, keeping offsets for the quote check."""
+    intro = False
+    for ln in body.splitlines(True):
+        if re.match(r"^\s*#{3,6}(?:\s|$)", ln):
+            intro = True
+        elif ITEM_RE.match(ln.lstrip()) or ln.lstrip().startswith(('"', '“', '«')):
+            intro = False
+        yield " " * len(ln) if intro else ln
 
 
 def open_requests(summary):
@@ -278,8 +289,8 @@ def open_requests(summary):
     if not m:
         return None
     items = []
-    for ln in m.group(1).splitlines():
-        top = ITEM_RE.match(ln)
+    for ln in request_lines(m.group(1)):
+        top = ITEM_RE.match(ln.lstrip())
         if top:
             items.append(top.group(1).strip())
         elif ln.strip() and items:

@@ -20,7 +20,7 @@ import unicodedata
 from common import (CONFIRM_HEADER, HOME, NOT_HUMAN, PROMISES_SECTION, REQUESTS_SECTION, RULES_SECTION, SETTLED_SECTION,
                     STATE, UNCONFIRMED_SECTION, _ts_ms, is_resume_text, log, now_ms, read_json, resume_msg,
                     transcript_of, without_fences, write_json)
-from resume import DROPPED_MARK, PROMISES_RE, REQUESTS_RE, section_re
+from resume import DROPPED_MARK, PROMISES_RE, REQUESTS_RE, request_lines, section_re
 
 CHECKED_KEY = "quotes_checked"     # frontmatter line this check writes; the resume trusts no rule without it
 RULE_FORMAT = '- <rule> | "<the user\'s exact words>" | <YYYY-MM-DD HH:MM> | scope: <name of the task, or always> | <id>'
@@ -408,12 +408,12 @@ def quote_pieces(quote):
     return [p for p in PIECES.split(quote.translate(_SAME)) if p.strip()]
 
 
-def button_answer(quote, question):
+def button_parts(quote, question):
     """Split after the known question. Either half may itself contain a quoted arrow."""
     for sep in PIECES.finditer(quote.translate(_SAME)):
         if not question or norm(quote[:sep.start()]) == norm(question):
-            return quote[sep.end():]
-    return ""
+            return quote[:sep.start()], quote[sep.end():]
+    return question, ""
 
 
 def quote_problem(quote, m):
@@ -423,7 +423,7 @@ def quote_problem(quote, m):
             return ""
         found = [_find(p, m["text"]) for p in quote_pieces(quote)]
         return next((w for w in found if w), "" if found else "the quote is empty")
-    reply = button_answer(quote, m["question"])
+    _, reply = button_parts(quote, m["question"])
     if reply and not _find(reply, m["text"]):
         return ""
     pieces = quote_pieces(quote)
@@ -482,10 +482,12 @@ def lines_of(text, rx):
     for sec in rx.finditer(without_fences(text if text.endswith("\n") else text + "\n")):
         at = sec.start(1)
         wrap = False
-        for ln in sec.group(1).splitlines(keepends=True):
+        body = sec.group(1)
+        for ln in request_lines(body) if rx is REQUESTS_RE else body.splitlines(True):
             bare = ln.strip()
             bullet = BULLET.match(ln)
-            table = bare.startswith("|") or (rx is DONE_RE and not bullet and "|" in bare)
+            table = bare.startswith("|") or (rx is DONE_RE and not bullet and "|" in bare
+                                             and "|" in re.sub(r'"[^"]*"', "", bare.translate(_SAME)))
             if bare and wrap and not table and not bullet:
                 out[-1] = (out[-1][0], at + len(ln), out[-1][2] + " " + bare)
             elif bare:
@@ -862,15 +864,27 @@ DONE_RE = section_re(r"## (?!Requests not done yet\b|Not confirmed\b|Standing ru
                      r"(?:(?:What was done|O que foi feito|Lo que se hizo|Ce qui a été fait)\b|[^\n]*<!-- save-clear:done -->)")
 PROMISE_END = re.compile(r"\b(?:done|completed|fulfilled|gave up|given up|abandoned|cancelled|canceled)\b")
 NEGATED = re.compile(
-    r"\b(?:(?:not|never|\w+n't) (?:yet |been )*(?:finished|resolved|" + PROMISE_END.pattern + r")"
+    r"\b(?:(?:not|never|\w+n't) (?:yet |been |\w+ly )*(?:finished|resolved|complete|" + PROMISE_END.pattern + r")"
     r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
     r"|no (?:se |fue |esta |se ha )?(?:hizo|(?:hech|terminad|completad|cancelad)[oa]s?)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
+DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|waiting|todo|"
+                   r"talvez|parcial(?:mente)?|pendente|pendiente|falta|faltam|aguardando)\b|[?\u274c]|~~|^\W*no\W*$")
+
+
+def _positive(entry, subject, promise):
+    """A citation in What was done closes an item, with any explanation after it, unless the status is negative:
+    its first clause has a negation or a doubt, or "not done" stands anywhere. Quoted words are not the status."""
+    status, subject = norm(entry), norm(subject)
+    status = status.replace(f'"{subject}"' if f'"{subject}"' in status else subject, " ", 1)
+    status = re.sub(r"[*_`]+", "", re.sub(r'"[^"]*"', " ", status))
+    first = next((c for c in re.split(r"[.,;:()\u2014]", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
+    return not (NEGATED.search(status) or DOUBT.search(first)) and (not promise or bool(PROMISE_END.search(status)))
 
 
 def _identity(s):
-    """Keep distinctions such as ト vs ド that the forgiving transcript search folds away."""
-    return unicodedata.normalize("NFC", " ".join(s.translate(_SAME).casefold().split()))
+    """Keep distinctions such as -i vs -I and ト vs ド that the transcript search folds away."""
+    return unicodedata.normalize("NFC", " ".join(s.translate(_SAME).split()))
 
 
 def _done(text):
@@ -888,21 +902,23 @@ def _closed(done, mid, quote, items, collisions=(), message=None):
     """Four consecutive words (all for a short quote), unique among items named in this entry."""
     if mid not in done:
         return False
-    subject = quote
+    subject, question = quote, ""
     if "." in mid:  # a button: the question is Claude's
-        subject = button_answer(quote, message["question"] if message else "") or (message["text"] if message else quote)
+        question, answer = button_parts(quote, message["question"] if message else "")
+        subject = answer or (message["text"] if message else quote)
     fold = _identity if CJK.search(subject) else norm
     words = re.findall(r"\w+", fold(subject))
     size = min(4, len(words))
-    if not size:
-        return False
     for entry, ids in done[mid]:
-        status = re.sub(r'"[^"]*"', " ", norm(entry).replace(norm(quote), " "))
-        if NEGATED.search(status):
-            continue
-        if mid.startswith("p-") and not PROMISE_END.search(status):
+        if question:
+            entry = re.sub(re.escape(_identity(question)), " ", entry, flags=re.I)
+        if not _positive(entry, subject, mid.startswith("p-")):
             continue
         others = [q for i, q in items if i in ids and (i, q) != (mid, quote)]
+        if f'"{subject}"' in entry and subject not in others and not any(subject in q for q in collisions):
+            return True
+        if not size:
+            continue
         rivals = [" " + " ".join(re.findall(r"\w+", fold(q))) + " " for q in (*others, *collisions)]
         line = " " + " ".join(re.findall(r"\w+", fold(entry))) + " "
         for i in range(len(words) - size + 1):
@@ -938,7 +954,7 @@ def _notes_in(text, rx, previous=()):
             continue
         date = dates[-1]
         body, rest = item[:date.start()].strip(), item[date.end() + 1:].strip()
-        subject, arrow, result = body.partition("->") if not promise else (body, "", "")
+        subject, arrow, result = body.partition(" -> " if " -> " in body else "->") if not promise else (body, "", "")
         subject = " ".join(subject.split())
         if not subject or (not promise and not (arrow and result.strip())):
             continue
@@ -1044,7 +1060,8 @@ def _carry(text, snapshot, ev, notes):
             continue
         listed.add(key)
         if mid in done:
-            rivals = [x["text"] for x in ev.candidates(mid) if x is not m]
+            # All lists have been checked. Look for collisions in the transcripts read to prove them.
+            rivals = [x["text"] for t in ev.chain for x in t["messages"] if x["id"] == mid and x is not m]
             if _closed(done, mid, quote, quotes, rivals, m):
                 continue
         if rule and not ALWAYS.search(norm(p["scope"])):
