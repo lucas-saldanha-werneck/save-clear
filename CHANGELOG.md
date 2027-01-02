@@ -4,7 +4,8 @@ Versions are the `version` in `.claude-plugin/plugin.json`. Newest first.
 
 ## 0.32.1 (2027-01-02)
 
-- A status such as "still open" or "continua aberto" keeps a request open. "Server started successfully" and the Spanish "todo funciona" close it again.
+- Unfinished statuses such as "still open", "started working on it" or "TODO add tests" keep a request open. When a status is unclear, the item stays listed: an item that comes back is marked, one that closes by mistake is lost.
+- "Server started successfully", "verified that the tests still pass" and the Spanish "todo funciona" close it.
 
 ## 0.32.0 (2027-01-02)
 

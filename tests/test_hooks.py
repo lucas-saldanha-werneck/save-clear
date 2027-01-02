@@ -657,7 +657,8 @@ class QuotedRules(Base):
                        "done _if_ approved", "**não** feito", "~~done~~", "❌", "in progress", "blocked on approval",
                        "em andamento", "no se completó", "sin hacer", "started — pending approval",
                        "iniciado — aguardando aprovação", "awaiting approval", "TODO after approval", "WIP", "en progreso",
-                       "no se desplegó", "open", "still open", "continua aberto", "sigue abierto", "TODO", "done; PR #42 open", "done, server started", "**done**", "done — not tested on Windows",
+                       "no se desplegó", "open", "still open", "continua aberto", "sigue abierto", "TODO", "TODO add tests", "Started working on it", "Implementação iniciada",
+                       "done; PR #42 open", "done, server started", "**done**", "done — not tested on Windows",
                        "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
             with self.subTest(status=status):
                 s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
