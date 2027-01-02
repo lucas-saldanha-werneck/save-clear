@@ -654,13 +654,14 @@ class QuotedRules(Base):
         old = self.snap("a", requests=f'- "deploy to production" | {self.day} | u-00000001 | open',
                         extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | p-12345678 | waiting\n")
         for status in ("**not** done", "not complete", "_never_ actually done", "maybe done", "done?", "pending",
-                       "done _if_ approved", "**não** feito", "~~done~~", "❌", "**done**",
+                       "done _if_ approved", "**não** feito", "~~done~~", "❌", "in progress", "blocked on approval",
+                       "em andamento", "no se completó", "sin hacer", "**done**", "done — not tested on Windows",
                        "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
             with self.subTest(status=status):
                 s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
                                                  f'- p-12345678 "rerun tests": {status}\n')
                 self.ok(s)
-                self.assertEqual(self.read(s).count(DROPPED), 0 if "done," in status or status == "**done**" else 1 if "sem erros" in status else 2)
+                self.assertEqual(self.read(s).count(DROPPED), 0 if status.startswith(("done,", "done —", "**done")) else 1 if "sem erros" in status else 2)
 
     def test_button_answer_must_appear_outside_the_question(self):
         question = "Should I run Windows or Linux?"
@@ -669,6 +670,26 @@ class QuotedRules(Base):
         for result in ("Ran Windows", "done", '-> "Linux"', "Ran Linux"):
             s = self.snap(previous=old, extra=f'- u-00000001.1 "{question}" — {result}\n')
             self.assertEqual(DROPPED in self.twice(s), "Linux" not in result, result)
+
+    def test_a_one_word_answer_must_stand_alone(self):
+        for mid, question, answer, other in (("u-00000001.1", "Qual ambiente?", "Produção", "implantado em pré-produção"),
+                                             ("u-00000003.1", "Which language?", "C++", "Implemented in C#")):
+            self.chat(SID_A, self.asked(question, answer))
+            old = self.snap("a", requests=f'- "{question}" -> "{answer}" | {self.day} | {mid} | open')
+            for result in (other, f"feito em {answer}"):
+                s = self.snap(previous=old, extra=f'- {mid} "{question}": {result}\n')
+                self.assertEqual(DROPPED in self.twice(s), result == other, result)
+
+    def test_a_rules_subheading_inside_the_requests_cuts_no_text(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        s = self.snap(requests=f'### Session rules\n- "never said" | {self.day} | u-00000009 | open',
+                      extra="- kept one\n- kept two\n## Findings\n- kept three\n")
+        for _ in range(3):
+            self.go(s)
+        text = self.read(s)
+        for kept in ("kept one", "kept two", "## Findings", "kept three"):
+            self.assertIn(kept, text)
+        self.assertEqual(text.count("never said"), 1)
 
     def test_case_distinguishes_flags_in_one_message(self):
         self.chat(SID_A, self.typed("test curl -i. test curl -I"))

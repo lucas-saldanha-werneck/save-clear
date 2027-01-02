@@ -497,6 +497,14 @@ def lines_of(text, rx):
     return [i for i in out if i[2].strip(" -*_.").lower() not in NONE]
 
 
+def listed_lines(text):
+    """(True, rule lines), (False, request lines). A "### Session rules" inside the requests holds requests: a line
+    in both lists would be edited twice, and the second edit would cut other text."""
+    requests = lines_of(text, REQUESTS_RE)
+    taken = {start for start, _, _ in requests}
+    return (True, [i for i in lines_of(text, RULES_RE) if i[0] not in taken]), (False, requests)
+
+
 def parse_line(item, rule):
     """{label, quote, date, scope, id, extra} of a snapshot line; missing parts are ""."""
     if item.endswith(" " + DROPPED_MARK):
@@ -698,8 +706,8 @@ def check(snapshot, session_id=""):
     text = text if text.endswith("\n") else text + "\n"
     ev = Evidence(session_id, snapshot)
     bad, passed = [], []
-    for rx, rule in ((RULES_RE, True), (REQUESTS_RE, False)):
-        for start, end, item in lines_of(text, rx):
+    for rule, lines in listed_lines(text):
+        for start, end, item in lines:
             why, m, p = line_problem(item, rule, ev)
             (bad if why else passed).append((start, end, item, why, rule, m, p))
     files = sorted({m.group(0) for m in COMPACT_FILE.finditer(text)})
@@ -844,8 +852,8 @@ def _apply(text, bad, passed, files, notes):
 def old_lines(text, ev):
     """[(rule?, item, line ready to keep or "", message, fields)] of an earlier summary's rules and requests."""
     out = []
-    for rx, rule in ((RULES_RE, True), (REQUESTS_RE, False)):
-        for _, _, item in lines_of(text, rx):
+    for rule, lines in listed_lines(text):
+        for _, _, item in lines:
             if ev is None:
                 out.append((rule, item, "" if rule else item, None, parse_line(item, rule)))
                 continue
@@ -866,10 +874,11 @@ PROMISE_END = re.compile(r"\b(?:done|completed|fulfilled|gave up|given up|abando
 NEGATED = re.compile(
     r"\b(?:(?:not|never|\w+n't) (?:yet |been |\w+ly )*(?:finished|resolved|complete|" + PROMISE_END.pattern + r")"
     r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
-    r"|no (?:se |fue |esta |se ha )?(?:hizo|(?:hech|terminad|completad|cancelad)[oa]s?)"
+    r"|no (?:se |fue |esta |se ha )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
-DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|waiting|todo|"
-                   r"talvez|parcial(?:mente)?|pendente|pendiente|falta|faltam|aguardando)\b|[?\u274c]|~~|^\W*no\W*$")
+DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|waiting|todo(?! \w)|"
+                   r"in progress|ongoing|blocked|unfinished|incomplete|open|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
+                   r"aguardando|em andamento|en curso|bloquead[oa]|abert[oa]|(?:sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b|[?\u274c]|~~|^\W*no\W*$")
 
 
 def _positive(entry, subject, promise):
@@ -878,7 +887,7 @@ def _positive(entry, subject, promise):
     status, subject = norm(entry), norm(subject)
     status = status.replace(f'"{subject}"' if f'"{subject}"' in status else subject, " ", 1)
     status = re.sub(r"[*_`]+", "", re.sub(r'"[^"]*"', " ", status))
-    first = next((c for c in re.split(r"[.,;:()\u2014]", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
+    first = next((c for c in re.split(r"[.,;:()]|\s-+\s", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
     return not (NEGATED.search(status) or DOUBT.search(first)) and (not promise or bool(PROMISE_END.search(status)))
 
 
@@ -917,7 +926,9 @@ def _closed(done, mid, quote, items, collisions=(), message=None):
         others = [q for i, q in items if i in ids and (i, q) != (mid, quote)]
         if f'"{subject}"' in entry and subject not in others and not any(subject in q for q in collisions):
             return True
-        if not size:
+        # One word: "Produção" is not in "pré-produção", nor "C++" in "C#".
+        alone = re.escape(norm(subject).strip(" .,;:!?"))
+        if not size or (size == 1 and not re.search(rf"(?<![\w-]){alone}(?![\w+#-])", norm(entry))):
             continue
         rivals = [" " + " ".join(re.findall(r"\w+", fold(q))) + " " for q in (*others, *collisions)]
         line = " " + " ".join(re.findall(r"\w+", fold(entry))) + " "
@@ -1040,8 +1051,8 @@ def _carry(text, snapshot, ev, notes):
         return text, False
     back, lost = {True: [], False: []}, []
     listed = set()
-    for rx, rule in ((RULES_RE, True), (REQUESTS_RE, False)):
-        for _, _, item in lines_of(text, rx):
+    for rule, lines in listed_lines(text):
+        for _, _, item in lines:
             p = parse_line(item, rule)
             listed.add((rule, p["id"], _identity(p["quote"])))
     old = old_lines(earlier, ev)
