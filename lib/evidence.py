@@ -874,15 +874,15 @@ PROMISE_END = re.compile(r"\b(?:done|completed|fulfilled|gave up|given up|abando
 NEGATED = re.compile(
     r"\b(?:(?:not|never|\w+n't) (?:yet |been |\w+ly )*(?:finished|resolved|complete|" + PROMISE_END.pattern + r")"
     r"|(?:nao|nunca) (?:foi |esta )?(?:feit|concluid|complet|cancelad|terminad)[oa]s?"
-    r"|no (?:se |fue |esta |se ha )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
+    r"|no (?:se |fue |esta |(?:se )?(?:he|has|ha|hemos|han) )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
 # When unsure, keep the item: one that comes back is marked and seen, one that closes by mistake is silently lost.
 DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|needs work|(?:a)?waiting|wip|"
                    r"in progress|ongoing|blocked|unfinished|incomplete|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
                    r"aguardando|em andamento|em aberto(?! d[eao]s?\b)|en abierto|e[mn] espera|e[mn] curso|en progreso|bloquead[oa]|no se|e[nm] process?o|(?:a|por|sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
                    r"|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa])\W*$"
-                   # "todo" is also "all" in Spanish and Portuguese: "todo listo", "hecho todo", "todo o fluxo testado"
-                   r"|(?<!removed )(?!(?:(?<=the )|(?<=my )|(?<=your )|(?<=a ))to-?do list\b)(?:(?<!hecho )|(?!to-?do\W*$))\bto-?do\b"
+                   # "todo" is also "all" in Spanish and Portuguese: "todo listo", "todo o fluxo testado"
+                   r"|(?<!removed )(?!(?:(?<=the )|(?<=my )|(?<=your )|(?<=a ))to-?do list\b)\bto-?do\b"
                    r"(?! (?:list[oa]s?|hech\w*|ok|bien|funcion\w*|correct(?:[oa]s?|amente)|en orden|verde|salio|o|el|lo|mundo|dia)\b)")
 # After a finished verb STILL says something else ("Verified that the tests still work"), and RUNNING does not
 # ("Confirmed migration started and is still running").
@@ -892,7 +892,7 @@ STILL = re.compile(
     r"\b(?:started|starting|iniciad[oa]|comecad[oa]|comecei|iniciei|empezad[oa])(?!.*\b(?:success|sucesso|exito|ok))\b")
 RUNNING = re.compile(
     STILL_WORD + r"(?:(?:open|abert|abiert|need|runn|fail|in\b|em\b|en\b|sem|sin)\w*"
-    r"|(?!working|passing|funcionando|passando|pasando)(?:\w+ing|\w+ndo(?:se)?)\b)")
+    r"|(?!working(?! on)|passing|funcionando|passando|pasando)(?:\w+ing|\w+ndo(?:se)?)\b)")
 FINISHED = re.compile(r"^\W*(?:done|feito|hecho|verified|checked|confirmed|verifi(?:quei|cado|que)|confirm(?:ei|ado|e)|conferi(?:do)?)\b(?! if\b)")
 
 
@@ -902,6 +902,9 @@ def _positive(entry, subject, promise):
     status, subject = norm(entry), norm(subject)
     status = status.replace(f'"{subject}"' if f'"{subject}"' in status else subject, " ", 1)
     status = re.sub(r"[*_`]+", "", re.sub(r'"[^"]*"', " ", status))
+    if re.fullmatch(r"[\s.:;()!-]*hecho todo[\s.;()!-]*", status):  # "todo" is "all" here only when nothing else is said
+        return not promise
+    status = re.sub(r"\b((?:verifi|confirm|conferi|check)\w*):", r"\1", status)  # "Confirmed: it is still running" is one clause
     first = next((c for c in re.split(r"[.,;:()]|\s-+\s", status) if re.search(r"[^\W\d_]|[?\u274c]|~~", c)), "")
     doubt = NEGATED.search(status) or DOUBT.search(first) or RUNNING.search(first) or (STILL.search(first) and not FINISHED.search(first))
     return not doubt and (not promise or bool(PROMISE_END.search(status)))

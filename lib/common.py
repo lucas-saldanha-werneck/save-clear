@@ -1532,72 +1532,43 @@ def clean(line):
 
 
 SIDE_BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
-
-
-def without_side_pane(lines, apply_to=None):
-    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
-
-    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so a row reads
-    " ☐ save-clear   │? A154 ...". The border is the column where "│" sits on most rows; a table or a box
-    in the chat does not fill most rows. apply_to: cut these lines (same columns) instead."""
-    target = lines if apply_to is None else apply_to
-    rows = [ln for ln in lines if ln.strip()]
-    if len(rows) < 4:
-        return target
-    counts = {}
-    for ln in rows:
-        for c, ch in enumerate(ln):
-            if ch == SIDE_BORDER and c >= 20:
-                counts[c] = counts.get(c, 0) + 1
-    if not counts:
-        return target
-    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-    if n < len(rows) * 0.6:
-        return target
-    out = []
-    for ln, t in zip(lines, target):
-        cut = col
-        # a wide character (emoji) earlier on the row moves the border by a column or two
-        for c in range(max(0, col - 3), min(len(ln), col + 4)):
-            if ln[c] == SIDE_BORDER:
-                cut = c
-                break
-        out.append(t[:cut].rstrip())
-    return out
-
-
 CLIPPED = "(more rows)"
+BLANK = "(blank rows)"
+
+
+def _beside_panel(rows):
+    """The column where a side panel starts beside these rows of the input box, or None. It is proven only when the
+    same column holds the panel's border in every row, the two border lines of the box included: the user's text
+    cannot do that, and a table in the chat above proves nothing. (2.1.358 draws panels above the box only.)"""
+    return min((c for c, ch in enumerate(rows[0]) if ch == SIDE_BORDER and all(r[c:c + 1] == ch for r in rows)), default=None)
 
 
 def prompt_box(text):
     """The input box of current Claude Code: the rows between its two border lines, or None when the screen has
     no such box (a dialog is open, or an older layout).
 
-    {"rows": [...], "width": n, "clipped": bool, "stashed": bool}. rows: the text, without the prompt sign and the dim hint.
-    clipped: a long text shows only some of its rows ("↑ 56 more" in the border). stashed: Claude Code says,
-    next to the box, that it holds a draft the user put aside with Ctrl+S."""
+    {"rows": [...], "width": n, "clipped": bool, "blank": bool, "stashed": bool}. rows: the text, without the
+    prompt sign and the dim hint. clipped: a long text shows only some of its rows ("↑ 56 more" in the
+    border). blank: more than one row and nothing in them, not even a hint: the user typed new lines. stashed:
+    Claude Code says, next to the box, that it holds a draft the user put aside with Ctrl+S."""
     raw = (text or "").splitlines()
     plain = [ANSI.sub("", ln).replace("\u00a0", " ") for ln in raw]
     # dim text becomes spaces here, so the columns still match `plain`
     solid = [ANSI.sub("", DIM.sub(lambda m: " " * len(ANSI.sub("", m.group(0))), ln)).replace("\u00a0", " ")
              for ln in raw]
-    solid, plain = without_side_pane(plain, solid), without_side_pane(plain)
     edges = [i for i, ln in enumerate(plain) if ln.startswith("\u2500" * 3)]
     for top, bottom in reversed(list(zip(edges, edges[1:]))):
-        rows = solid[top + 1:bottom]
-        clipped = bool(re.search(r"[\u2191\u2193] \d+ more", plain[top] + plain[bottom]))
+        cut = _beside_panel(plain[top:bottom + 1])
+        shown, rows = ([ln[:cut] for ln in lines[top:bottom + 1]] for lines in (plain, solid))
+        rows = rows[1:-1]
+        clipped = bool(re.search(r"[\u2191\u2193] \d+ more", shown[0] + shown[-1]))
         if rows and (clipped or rows[0].startswith("\u276f")):
             rows[0] = rows[0][1:] if rows[0].startswith("\u276f") else rows[0]
             around = plain[max(0, top - 3):top] + plain[bottom + 1:]
-            return {"rows": [r.strip() for r in rows], "width": len(plain[top]), "clipped": clipped,
-                    "stashed": any(re.search(r"(?:^|\s)draft stashed\s*$", ln) for ln in around)}
+            return {"rows": [r.strip() for r in rows], "width": len(shown[0]), "clipped": clipped,
+                    "blank": len(rows) > 1 and not any(ln.strip(" \u276f") for ln in shown[1:-1]),
+                    "stashed": any(re.search(r"(?:^|\s)draft stashed\s*(?:$|\u2502)", ln) for ln in around)}
     return None
-
-
-def _box_rows(box):
-    """The rows with text. A clipped box starts with CLIPPED: the hidden rows may hold anything, so it is never
-    empty and never equal to a text that save-clear typed."""
-    return [CLIPPED] * box["clipped"] + [r for r in box["rows"] if r]
 
 
 def _prompt_line(lines):
@@ -1613,23 +1584,15 @@ def _prompt_line(lines):
     return marks[-1] if marks else None
 
 
-def prompt_text(text):
-    """Text typed after the \u276f prompt (without the dim hint), its first line; None if there is no prompt."""
+def prompt_rows(text):
+    """The rows of the prompt, [] when it is empty, or None when there is no prompt or it cannot be read. Hidden
+    rows and blank ones typed by the user show up as a mark (CLIPPED, BLANK), so such a prompt is never empty and
+    never equal to a text that save-clear typed."""
     box = prompt_box(text)
     if box:
-        return (_box_rows(box) or [""])[0]
-    lines = text.splitlines()
-    i = _prompt_line(lines)
-    if i is None:
-        return None
-    return clean(lines[i].split("\u276f", 1)[1]).strip().strip("\u2502").strip()
-
-
-def prompt_block(text):
-    """Everything after the \u276f prompt, wrapped lines included; None if there is no prompt."""
-    box = prompt_box(text)
-    if box:
-        return " ".join(_box_rows(box))
+        if box["clipped"] or box["blank"]:
+            return [CLIPPED if box["clipped"] else BLANK] + box["rows"]
+        return box["rows"] if any(box["rows"]) else []
     lines = text.splitlines()
     i = _prompt_line(lines)
     if i is None:
@@ -1640,7 +1603,24 @@ def prompt_block(text):
         if not c.strip() or BORDER.match(c):
             break
         parts.append(c)
-    return " ".join(p.strip().strip("\u2502").strip() for p in parts).strip()
+    rows = [p.strip().strip("\u2502").strip() for p in parts]
+    if any(rows):
+        return rows
+    return None if any(clean(ln).startswith("\u2500" * 3) for ln in lines) else []  # a box we cannot read is not empty
+
+
+def prompt_block(text):
+    """Everything in the prompt as one line; "" = empty, None = no prompt. Good to see whether it is empty; to see
+    whether it holds a text, use prompt_is."""
+    rows = prompt_rows(text)
+    return None if rows is None else " ".join(r for r in rows if r)
+
+
+def prompt_is(screen_text, text):
+    """True when the prompt holds exactly `text`: the same characters and spaces, in rows broken only where the
+    window wraps them, with no blank row before, inside or after. What the screen hides is not proof."""
+    rows = prompt_rows(screen_text)
+    return bool(rows) and all(rows) and re.fullmatch(r"\s*".join(map(re.escape, rows)), " ".join(text.split())) is not None
 
 
 # What a terminal sends back when asked who it is: DA1 "?64;1;2;...c", DA2 ">64;2500;0c", cursor
@@ -1655,6 +1635,13 @@ def is_terminal_reply(t):
     """True when `t` (a prompt's text) is only terminal reply sequences, nothing else."""
     t = squash(t)
     return bool(t) and TERMINAL_REPLY.fullmatch(t) is not None
+
+
+def terminal_reply_length(screen_text):
+    """How many Backspaces erase the terminal's own reply from the prompt; 0 when the prompt holds anything else, or
+    more than one row (a reply has no line break, so another row is the user's)."""
+    rows = prompt_rows(screen_text) or []
+    return len(rows[0]) if len(rows) == 1 and is_terminal_reply(rows[0]) else 0
 
 
 def squash(t):

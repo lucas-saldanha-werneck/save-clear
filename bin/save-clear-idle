@@ -73,9 +73,9 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import resume  # noqa: E402
 from common import (HOME, RESUME_MSG, STATE, _ts_ms, resume_msg, is_resume_text, ancestors, claude_bin,  # noqa: E402
-                    clear_key, clear_path, draft_why, is_terminal_reply, lines_back, log as _log, notify, now_ms,
-                    pending_subagents, prompt_block, prompt_box, ps_parents, read_json, session_status, sessions_dir, setting, short,
-                    squash, subagents, tail_lines, tmux_bin, turn_over, user_messages_since, write_json)
+                    clear_key, clear_path, draft_why, lines_back, log as _log, notify, now_ms,
+                    pending_subagents, prompt_block, prompt_box, prompt_is, ps_parents, queued_user_messages, read_json,
+                    session_status, sessions_dir, setting, short, subagents, tail_lines, terminal_reply_length, tmux_bin, turn_over, user_messages_since, write_json)
 
 try:
     import fcntl
@@ -171,6 +171,15 @@ def _activity(d):
     return t / 1000 if t else None
 
 
+def main_record(line):
+    """True for a reply or the end record of a turn of the main conversation."""
+    try:
+        d = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(d, dict) and not d.get("isSidechain") and (d.get("type") == "assistant" or d.get("subtype") == "turn_duration")
+
+
 def last_activity(tp):
     """When the conversation last moved (s since the epoch): its newest user or assistant message, or a
     compaction. 0 when it has none. Claude Code writes bookkeeping records (last-prompt, bridge-session,
@@ -205,14 +214,18 @@ def at_work(ags, tp):
         return "dialog", "a dialog is open (a question or a permission prompt)"
     if not set(states) <= {"idle", "shell", "busy"}:
         return "status", "Claude Code reports a status this version does not know"
-    over, left = turn_over(tp)
-    if "busy" in states and not over:
+    if queued_user_messages(tp):
+        return "queue", "a message from the user waits in the queue"
+    if "busy" in states and not turn_over(tp)[0]:
         return "turn", "a turn is running"
     known = subagents(tp, sid)
     running = [x for x in known if x["state"] == "running"]
     recent = {x["id"] for g in ags for x in pending_subagents(tp, sid, count(g.get("startedAt")) or None) if x["why"] == "running"}
     # `left` is Claude Code's own count of the subagents at work when the last turn ended. Only a new turn lowers
-    # it, so it holds until as many are known to have ended since. A silent one may still be at work.
+    # it (not /rename, which leaves a user record too), so it holds until as many are known to have ended since.
+    # A silent one may still be at work.
+    newest = next((line for line, _ in lines_back(tp, '"turn_duration"', '"assistant"') if main_record(line)), "{}")
+    left = count(json.loads(newest).get("pendingBackgroundAgentCount"))
     ended = [x for x in known if x["state"] != "running" and x["active_ms"] >= last_activity(tp) * 1000]
     if recent or (left and (running or len(ended) < left)):
         quiet = f"silent for {(now_ms() - max(x['active_ms'] for x in running)) / 60000:.0f} min" if running else "no file about it"
@@ -467,7 +480,7 @@ def look_again(pane, sid, pid, tp, act):
 def type_into(pane, sid, pid, tp, act, msg):
     """Type msg and press Enter, with the checks described at the top. Returns (sent, kind, why).
     kind "draft", "dialog" and "screen": the user should hear why this session cannot be saved.
-    kind "typed": something was typed, so nothing more in this idle stretch."""
+    kind "typed" and "left": something was typed, so nothing more in this idle stretch; "left" = it is still there."""
     kind, why, _ = look_again(pane, sid, pid, tp, act)
     if kind:
         return False, kind, why
@@ -477,9 +490,10 @@ def type_into(pane, sid, pid, tp, act, msg):
     p = prompt_block(s)
     if p is None:
         return False, "screen", "no prompt on screen (a menu or another view is open)"
-    if p and is_terminal_reply(p):
+    reply = terminal_reply_length(s)
+    if reply:
         # the terminal's own answer (DA/DSR) typed into the box, not a draft: erase exactly it, try later
-        sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(squash(p))])
+        sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * reply])
         return False, "reply", "the prompt held a terminal reply (erased); trying again next round"
     if p:
         return False, "draft", "the prompt has a " + draft_why(s)
@@ -493,7 +507,7 @@ def type_into(pane, sid, pid, tp, act, msg):
     time.sleep(TYPE_DELAY)  # separate Enter: long text arrives as a paste and swallows the Enter
     _, why, ours = look_again(pane, sid, pid, tp, act)
     s = screen(pane)
-    exact = squash(prompt_block(s)) == squash(msg)
+    exact = prompt_is(s, msg)
     if not why and "esc to interrupt" in s:
         why = "a turn is running"
     if not why and not exact:
@@ -504,7 +518,7 @@ def type_into(pane, sid, pid, tp, act, msg):
     if ours and exact:
         sh([TMUX, "send-keys", "-t", pane, *["BSpace"] * len(msg)])  # exactly our text: erase it
         return False, "typed", f"check before Enter failed ({why}); Enter not sent, the typed text was erased"
-    return False, "typed", f"check before Enter failed ({why}); Enter not sent, the prompt was left as it is"
+    return False, "left", f"check before Enter failed ({why}); Enter not sent, the prompt was left as it is"
 
 
 def live_files():
@@ -577,7 +591,7 @@ def handle(ags, tp, act):
             log(event="skipped", why=why, **more, **info)
         if kind not in logged:
             logged.append(kind)
-        if kind in ("draft", "dialog", "screen") and not mark.get("told") and not a.dry_run:
+        if kind in ("draft", "dialog", "screen", "left") and not mark.get("told") and not a.dry_run:
             mark["told"] = True
             notify(f"save-clear: session {name or short(sid)} has been idle for {round(idle)} min and cannot be "
                    f"saved by itself: {why}.")
@@ -647,8 +661,8 @@ def handle(ags, tp, act):
             mark.update(asked_pid=pid, pending=True, done=True, sent_at=time.time())
             write_mark(sid, mark)
             return log(event="sent", target=pane, **info)
-        skip(kind, why, done=kind == "typed", target=pane)
-        if kind == "typed":
+        skip(kind, why, done=kind in ("typed", "left"), target=pane)
+        if kind in ("typed", "left"):
             return
 
 

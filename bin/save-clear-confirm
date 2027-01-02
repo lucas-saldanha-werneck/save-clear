@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Answers the "clear now?" question by itself when nobody does (the `confirm_seconds` option).
 
-  save-clear-confirm <tmux pane> <seconds>
+  save-clear-confirm <tmux pane> <seconds> [session id]
 
 Started by `save-clear arm-clear` in a tmux session, right before Claude asks the question with
 AskUserQuestion. Claude Code's own question timeout cannot do this: its shortest wait is 60 s and it
@@ -15,9 +15,13 @@ It watches the pane. Once the question (header "save-clear", options 1 and 2) is
 - the question never showed up: Claude did not ask it;
 - text is in the prompt: Claude Code then keeps the keyboard there, and Enter would send that text instead of
   answering (seen on 2.1.358);
-- the selection is not on the first option, or another dialog (a permission prompt) is below the question;
+- the selection is not on the first option, or another dialog (a permission prompt) is on the screen;
+- it is not proven to be this question: the session's transcript must end in a call of AskUserQuestion with that
+  header, two options and the <seconds> in its text, and the screen must show exactly that question and options;
 - a newer helper watches the same pane.
 """
+import glob
+import json
 import os
 import re
 import subprocess
@@ -25,8 +29,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import (CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, prompt_box,  # noqa: E402
-                    tmux_bin, without_side_pane)
+from common import (CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, lines_back, log as _log, notify, plugin_version,  # noqa: E402
+                    prompt_box, read_json, sessions_dir, tmux_bin, transcript_of)
 
 TMUX = tmux_bin() or "tmux"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -36,6 +40,38 @@ HEADER = re.compile(r"[\W_]*(?:[A-Za-z]{1,12}\s*[\u00b7\u2022:|\-\u2013]\s*)?" +
 OPTION = re.compile(r"^\W{0,4}(\d)\.\s+\S")
 SETTLE_S = 1.0    # the dialog can be drawn in more than one step: a change this early is not the user
 SELECTED = re.compile(r"^\s{0,3}\u276f\s*(.*)")
+BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
+
+
+def without_side_pane(lines):
+    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
+
+    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so the
+    question's header row reads " ☐ save-clear   │? A154 ...". The border is the column where "│"
+    sits on most rows; a table or a box in the chat does not fill most rows."""
+    rows = [ln for ln in lines if ln.strip()]
+    if len(rows) < 4:
+        return lines
+    counts = {}
+    for ln in rows:
+        for c, ch in enumerate(ln):
+            if ch == BORDER and c >= 20:
+                counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return lines
+    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if n < len(rows) * 0.6:
+        return lines
+    out = []
+    for ln in lines:
+        cut = col
+        # a wide character (emoji) earlier on the row moves the border by a column or two
+        for c in range(max(0, col - 3), min(len(ln), col + 4)):
+            if ln[c] == BORDER:
+                cut = c
+                break
+        out.append(ln[:cut].rstrip())
+    return out
 
 
 def num(name, default):
@@ -73,21 +109,74 @@ def dialog(text):
     return ""
 
 
-def enter_goes_elsewhere(text):
-    """Why Enter would not pick "go ahead" on this screen, or ''. `text` already shows the question."""
+def session_in(pane):
+    """The session id Claude Code's own session files give for this pane ("" unless exactly one live process), for a
+    `save-clear` of a version before 0.33.0, which does not pass it."""
+    found = []
+    for p in glob.glob(os.path.join(sessions_dir(), "*.json")):
+        d = read_json(p)
+        if isinstance(d, dict) and str(d.get("tmux") or "").endswith("." + pane):
+            try:
+                os.kill(int(d["pid"]), 0)
+                found.append(str(d.get("sessionId") or ""))
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+    return found[0] if len(found) == 1 else ""
+
+
+def asked(transcript, secs):
+    """(question, first option, second option) when the newest message of the conversation is the call that asks
+    "clear now?", with no answer yet; else None."""
+    for line, _ in lines_back(transcript, '"user"', '"assistant"'):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict) or d.get("isSidechain") or d.get("type") not in ("user", "assistant"):
+            continue
+        content = (d.get("message") or {}).get("content")
+        calls = [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"] if isinstance(content, list) else []
+        if d["type"] == "user" or len(calls) != 1 or calls[0].get("name") != "AskUserQuestion":
+            return None
+        qs = (calls[0].get("input") or {}).get("questions")
+        q = qs[0] if isinstance(qs, list) and len(qs) == 1 and isinstance(qs[0], dict) else {}
+        labels = [str(o.get("label") or "") for o in q.get("options") or [] if isinstance(o, dict)]
+        text = str(q.get("question") or "")
+        # The wait in the text is what `save-clear` tells Claude to write: another question with this header has none.
+        if q.get("header") != CONFIRM_HEADER or len(labels) != 2 or not all(labels) \
+                or not re.search(rf"(?<![\d.,]){re.escape(f'{secs:g}')}(?!\d|[.,]\d)", text.replace(",", ".") if "." in f"{secs:g}" else text):
+            return None
+        return text, labels[0], labels[1]
+    return None
+
+
+def words(text):
+    return re.sub(r"[\W_]+", "", text)
+
+
+def enter_goes_elsewhere(text, question):
+    """Why Enter is not proven to pick "go ahead" on this screen, or ''. `text` already shows a dialog with our
+    header; question: what asked() found in the transcript."""
     if prompt_box(text):  # drawn together with a question only when it holds text
         return "text is in the prompt, and Enter would send it"
+    if not question:
+        return "the session's transcript does not show this question as the one waiting for an answer"
     lines = without_side_pane([ANSI.sub("", ln).rstrip() for ln in text.splitlines()])
     at = max(i for i, ln in enumerate(lines) if HEADER.fullmatch(ln))
     marks = [m.group(1)[:2] for m in map(SELECTED.match, lines[at:]) if m]
     options = [m.group(1) for m in map(OPTION.match, lines[at:]) if m]
     if marks != ["1."] or len(set(options)) != len(options):
         return "the first option is not the selected one, or another dialog is open"
+    first = next(i for i in range(at, len(lines)) if OPTION.match(lines[i]))
+    asks, answers = "".join(lines[at + 1:first]), words("".join(lines[first:]))
+    if words(asks) != words(question[0]) or not answers.startswith("1" + words(question[1])) \
+            or "2" + words(question[2]) not in answers:
+        return "the dialog on the screen is not the question in the transcript"
     return ""
 
 
 def main(argv):
-    if len(argv) != 2:
+    if len(argv) not in (2, 3):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     pane = argv[0]
@@ -143,12 +232,14 @@ def main(argv):
             elif now - since >= secs:
                 if not mine():
                     continue
+                question = asked(transcript_of(argv[2] if len(argv) > 2 else session_in(pane)), secs)
                 last = screen(pane)  # nothing slow between this look and Enter
                 if dialog(last) != shown:
                     continue  # it changed in this very moment: look again
-                why = enter_goes_elsewhere(last)
+                why = enter_goes_elsewhere(last, question)
                 if why:
                     log(f"{why}: nothing pressed, the question waits for the user")
+                    notify("save-clear: the question \"clear now?\" waits for your answer in the terminal.")
                     return 0
                 subprocess.run([TMUX, "send-keys", "-t", pane, "Enter"], capture_output=True, timeout=10)
                 log(f"no answer in {secs:g} s: picked the first option (go ahead); "

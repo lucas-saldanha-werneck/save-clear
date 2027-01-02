@@ -368,6 +368,9 @@ save, as in 0.18.)
   `save-clear`, and compares only the question block, so a clock elsewhere on the screen is ignored.
 - It also presses nothing with text in the prompt (Claude Code keeps the keyboard there, so Enter would send
   that text), with the selection off the first option, or with another dialog on the screen.
+- It must be proven to be this question: the session's transcript ends in the call that asks it (header
+  `save-clear`, two options, the number of seconds in the text) and the screen shows exactly that question and
+  those options. Otherwise the question waits for you, and your notify command runs once.
 
 This works only in a terminal session running inside tmux. In the desktop app (and in a terminal
 without tmux) nothing can press a key for you, so there the clear works as before, with no question.
@@ -523,7 +526,7 @@ only when all of these hold:
 - its last message is between `idle_minutes` and `idle_minutes` + 8 minutes old, and never more than 59.
   Later than that the cache is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or
   more there is no window and it logs an error and does nothing;
-- nothing is at work: no turn, no background subagent that did not report yet (however long it has been
+- nothing is at work: no turn, no message of yours waiting in the queue, no background subagent that did not report yet (however long it has been
   silent: silence does not prove that it stopped), and no background task of this conversation that wrote
   output in the last 10 minutes. A silent background shell (a server, a listener) does not count, although
   `claude agents` calls such a session `busy`;
@@ -547,7 +550,7 @@ only when all of these hold:
   last minute, and the prompt is empty.
 
 It checks the clock, the work, the keys and the pane again right before typing and right before Enter, and then
-the prompt must hold exactly the typed text. If not, it does not press Enter and does not type again during
+the prompt must hold exactly the typed text, to the letter and all of it visible. If not, it does not press Enter and does not type again during
 that idle stretch. It erases its own text if the prompt still holds exactly that and the pane is still this
 session's; otherwise it sends no key at all.
 

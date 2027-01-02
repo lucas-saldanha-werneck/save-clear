@@ -35,9 +35,9 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why, is_terminal_reply,  # noqa: E402
-                    log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_text, ps_parents, resume_msg,
-                    run_hook_command, session_status, short, squash, subagent_reports_since, tmux_bin, turn_over, user_messages_since,
+from common import (BIN, FOLLOWUP_MSG, MARGIN_MS, MAX_REARMS, ancestors, queued_user_messages, claude_bin, clear_key, draft_why,  # noqa: E402
+                    log as _log, not_clear_requests, notify, now_ms, prompt_block, prompt_is, ps_parents, resume_msg,
+                    run_hook_command, session_status, short, subagent_reports_since, terminal_reply_length, tmux_bin, turn_over, user_messages_since,
                     write_clear, write_json, auto_clear_marker)
 
 CLAUDE = claude_bin()
@@ -219,14 +219,14 @@ def bg_free(s):
     p = screen(s)
     if "esc to interrupt" in p:
         return False, "busy"
-    d = prompt_text(p)
+    d, reply = prompt_block(p), terminal_reply_length(p)
     if d is None:
         return False, "no-prompt"
-    if d and is_terminal_reply(d):
+    if reply:
         # the terminal's own answer (DA/DSR) that tmux typed into the box, not a draft: erase exactly it
         # (the whole prompt matched the strict pattern) and look again, as the terminal mode does
         if not DRY:
-            sh([TMUX, "send-keys", "-t", s, *["BSpace"] * len(squash(d))])
+            sh([TMUX, "send-keys", "-t", s, *["BSpace"] * reply])
         log("the background prompt held only a terminal reply; erased it")
         return False, "terminal-reply"
     return (False, "draft") if d else (True, "")
@@ -238,8 +238,7 @@ def bg_ready_for_enter(s, text):
     p = screen(s)
     if "esc to interrupt" in p:
         return False, "busy"
-    d = prompt_block(p)
-    if d is None or squash(d) != squash(text):
+    if not prompt_is(p, text):
         return False, "the prompt does not hold exactly the typed text"
     return True, ""
 
@@ -385,8 +384,7 @@ def ready_for_enter(text):
     s = screen()
     if "esc to interrupt" in s:
         return False, "busy"
-    p = prompt_block(s)
-    if p is None or squash(p) != squash(text):
+    if not prompt_is(s, text):
         return False, "the prompt does not hold exactly the typed text"
     return True, ""
 
@@ -395,8 +393,7 @@ def erase_typed(text):
     """Erase `text` from the prompt, only if the pane still runs the expected session and the prompt
     holds exactly `text` (so a draft of the user's is never touched). True = erased."""
     ag, _ = ours()
-    p = prompt_block(screen())
-    if ag is None or p is None or squash(p) != squash(text):
+    if ag is None or not prompt_is(screen(), text):
         return False
     keys(*["BSpace"] * len(text))
     return True
@@ -412,10 +409,10 @@ def press_enter(text):
         return True
     ok, why = ready_for_enter(text)
     if not ok and why == "busy" and erase_typed(text):
-        log(f"a turn started while {text[:30]!r} was in the prompt; erased it, Enter not sent")
+        log("a turn started while the typed text was in the prompt; erased it, Enter not sent")
         return False
     if not ok:
-        refuse(f"check before Enter failed ({why}). Enter not sent; {text[:30]!r} is still in the prompt")
+        refuse(f"check before Enter failed ({why}). Enter not sent; the prompt was left as it is")
     if text == "/clear":
         msgs = new_messages()  # a message can arrive during the pause between typing and Enter
         if msgs:
@@ -456,14 +453,14 @@ def free():
     s = screen()
     if "esc to interrupt" in s:
         return False, "busy"
-    p = prompt_text(s)
+    p, reply = prompt_block(s), terminal_reply_length(s)
     if p is None:
         return False, "no-prompt"
-    if p and is_terminal_reply(p):
+    if reply:
         # not a draft: the terminal's own answer (DA/DSR) typed into the box. It would end up in
         # front of "/clear", so erase exactly it (the whole prompt matched the strict pattern).
         if not DRY:
-            keys(*["BSpace"] * len(squash(p)))
+            keys(*["BSpace"] * reply)
         log("the prompt held only a terminal reply; erased it")
         return False, "terminal-reply"
     if p:
@@ -520,6 +517,16 @@ def type_line(text):
     return True, ""
 
 
+def still_there(text, what):
+    """True when the prompt still shows the text whose Enter was sent. Enter is never pressed a second time for it:
+    the first one may have gone in, and this may be a draft of the user's with the same words that Claude Code
+    brought back from its stash, or the message the user took back with Esc."""
+    if DRY or not prompt_is(screen(), text):
+        return False
+    log(f"Enter was pressed for the {what}, but its text is (or is again) in the prompt: left for the user")
+    return True
+
+
 def cleared_now():
     """New sessionId in the SAME process = our /clear took."""
     ag, _ = target_agent()
@@ -548,7 +555,8 @@ def run_tmux():
             log(f"waiting: {why}")
             last = why
         if time.time() - t0 > MAX_WAIT:
-            rearm(f"waited {MAX_WAIT}s and it stayed {why}")
+            if rearm(f"waited {MAX_WAIT}s and it stayed {why}"):
+                notify(f"save-clear: the session is saved but was not cleared yet ({why}).")
             return 0
         time.sleep(2)
     log(f"target checked: pane {target} runs session {short(EXPECT['sid'])} (pid {EXPECT['pid']})")
@@ -585,7 +593,7 @@ def run_tmux():
                 break
         if new_sid:
             break
-        if prompt_text(screen()) == "/clear":  # typed but the Enter was lost
+        if prompt_is(screen(), "/clear"):  # same session id after 10 s: the Enter was lost
             new_sid = cleared_now()
             if new_sid:
                 break
@@ -616,9 +624,8 @@ def run_tmux():
         log("resume request not sent: the session was not free within 30 s")
         return 1
     time.sleep(3)
-    if squash(prompt_block(screen())) == squash(RESUME_MSG):  # Enter swallowed by the paste
-        press_enter(RESUME_MSG)
-    log("sent /clear (confirmed) + resume request")
+    if not still_there(RESUME_MSG, "resume request"):
+        log("sent /clear (confirmed) + resume request")
     notify("save-clear: session saved and cleared.", success=True)
     return 0
 
@@ -670,8 +677,8 @@ def run_followup():
         log(f"{what} not sent: the session was not free within 60 s")
         return 1
     time.sleep(3)
-    if squash(prompt_block(screen())) == squash(msg):  # Enter swallowed by the paste
-        press_enter(msg)
+    if still_there(msg, what):
+        return 0
     log("sent the resume request after a manual /clear" if resume_mode else "sent the 2nd message (pending questions)")
     return 0
 
