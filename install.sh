@@ -60,7 +60,8 @@ if [ "$OS" != "Darwin" ]; then
       exit 2
     fi
     CFG=""
-    [ -n "${CLAUDE_CONFIG_DIR:-}" ] && CFG="CLAUDE_CONFIG_DIR=$(cronq "$CLAUDE_CONFIG_DIR") "
+    [ "$INTERVAL" = 120 ] || CFG="SAVE_CLEAR_IDLE_INTERVAL=$INTERVAL "
+    [ -n "${CLAUDE_CONFIG_DIR:-}" ] && CFG="${CFG}CLAUDE_CONFIG_DIR=$(cronq "$CLAUDE_CONFIG_DIR") "
     mkdir -p "$STATE_DIR"  # the line appends its errors there; cron would fail on a missing folder
     echo "launchd is macOS only. To run the idle trigger on this system, add this line with 'crontab -e':"
     echo
@@ -111,6 +112,11 @@ ENV_XML="    <key>PATH</key><string>$(xml "$JOB_PATH")</string>"
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   ENV_XML="$ENV_XML
     <key>CLAUDE_CONFIG_DIR</key><string>$(xml "$CLAUDE_CONFIG_DIR")</string>"
+fi
+
+if [ "$INTERVAL" != 120 ]; then
+  ENV_XML="$ENV_XML
+    <key>SAVE_CLEAR_IDLE_INTERVAL</key><string>$INTERVAL</string>"
 fi
 
 PLIST_XML="<?xml version=\"1.0\" encoding=\"UTF-8\"?>

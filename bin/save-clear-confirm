@@ -13,6 +13,9 @@ It watches the pane. Once the question (header "save-clear", options 1 and 2) is
 - the dialog is gone: the user answered, in the terminal or from a phone;
 - the dialog changed: the user moved the selection or started to type an answer;
 - the question never showed up: Claude did not ask it;
+- a message is being written in the prompt: Claude Code then keeps the keyboard there, and Enter would send
+  that message instead of answering (seen on 2.1.358). Only a draft the idle trigger already copied
+  (lib/draft.py) is moved aside with Claude Code's stash, and put back after the answer;
 - a newer helper watches the same pane.
 """
 import os
@@ -22,7 +25,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, tmux_bin  # noqa: E402
+import draft  # noqa: E402
+from common import CONFIRM_HEADER, CONFIRM_MAX_S, STATE, ensure_state, log as _log, plugin_version, prompt_block, prompt_box, tmux_bin, without_side_pane  # noqa: E402
 
 TMUX = tmux_bin() or "tmux"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -31,38 +35,6 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 HEADER = re.compile(r"[\W_]*(?:[A-Za-z]{1,12}\s*[\u00b7\u2022:|\-\u2013]\s*)?" + re.escape(CONFIRM_HEADER) + r"[\W_]*", re.I)
 OPTION = re.compile(r"^\W{0,4}(\d)\.\s+\S")
 SETTLE_S = 1.0    # the dialog can be drawn in more than one step: a change this early is not the user
-BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
-
-
-def without_side_pane(lines):
-    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
-
-    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so the
-    question's header row reads " ☐ save-clear   │? A154 ...". The border is the column where "│"
-    sits on most rows; a table or a box in the chat does not fill most rows."""
-    rows = [ln for ln in lines if ln.strip()]
-    if len(rows) < 4:
-        return lines
-    counts = {}
-    for ln in rows:
-        for c, ch in enumerate(ln):
-            if ch == BORDER and c >= 20:
-                counts[c] = counts.get(c, 0) + 1
-    if not counts:
-        return lines
-    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
-    if n < len(rows) * 0.6:
-        return lines
-    out = []
-    for ln in lines:
-        cut = col
-        # a wide character (emoji) earlier on the row moves the border by a column or two
-        for c in range(max(0, col - 3), min(len(ln), col + 4)):
-            if ln[c] == BORDER:
-                cut = c
-                break
-        out.append(ln[:cut].rstrip())
-    return out
 
 
 def num(name, default):
@@ -74,7 +46,7 @@ def num(name, default):
 
 def screen(pane):
     try:
-        return subprocess.run([TMUX, "capture-pane", "-p", "-t", pane], capture_output=True, text=True,
+        return subprocess.run([TMUX, "capture-pane", "-p", "-e", "-t", pane], capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=10).stdout
     except Exception:
         return ""
@@ -98,6 +70,35 @@ def dialog(text):
         if {"1", "2"} <= seen:
             return "\n".join(lines[i:last + 1])
     return ""
+
+
+def keys(pane, *args):
+    subprocess.run([TMUX, "send-keys", "-t", pane, *args], capture_output=True, timeout=10)
+
+
+def draft_under(text):
+    """True when the input box is on the screen with the question and holds text: it has the keyboard."""
+    return bool(prompt_box(text)) and bool(prompt_block(text))
+
+
+def set_aside(pane):
+    """Stash a carried draft so that the question gets the keyboard. True = nothing is left in the prompt."""
+    if not draft.carried_on(screen(pane)):
+        return False
+    keys(pane, "C-s")
+    return draft.wait_for(lambda: screen(pane), lambda s: dialog(s) and not draft_under(s), 2) is not None
+
+
+def press_enter(pane):
+    """Answer the question. Right after a draft was moved aside Claude Code can ignore the first Enter (seen
+    live), so look again. Never pressed with text in the prompt. True = the question is gone."""
+    for _ in range(3):
+        if draft_under(screen(pane)):
+            return False
+        keys(pane, "Enter")
+        if draft.wait_for(lambda: screen(pane), lambda s: not dialog(s), 1.5):
+            return True
+    return False
 
 
 def main(argv):
@@ -155,9 +156,19 @@ def main(argv):
                     log("the dialog changed (the user is answering): nothing pressed")
                     return 0
             elif now - since >= secs:
-                if dialog(screen(pane)) != shown or not mine():
+                last = screen(pane)
+                if dialog(last) != shown or not mine():
                     continue  # it changed in this very moment: look again
-                subprocess.run([TMUX, "send-keys", "-t", pane, "Enter"], capture_output=True, timeout=10)
+                aside = draft_under(last)
+                if aside and not set_aside(pane):
+                    log("a message is being written in the prompt, and Enter would send it: nothing pressed")
+                    return 0
+                if not press_enter(pane):
+                    log("Enter did not answer the question: it is still on the screen, left for the user")
+                if aside:
+                    back = draft.wait_for(lambda: screen(pane), lambda s: not dialog(s) and draft.empty(s) and draft.has_stash(s), 5) \
+                        and draft.unstash(lambda *k: keys(pane, *k), lambda: screen(pane))
+                    log("the draft is back in the prompt" if back else "the draft stays in Claude Code's stash; it returns with the next message")
                 log(f"no answer in {secs:g} s: picked the first option (go ahead); "
                     f"the question was on the screen for {time.time() - first:.1f} s")
                 return 0

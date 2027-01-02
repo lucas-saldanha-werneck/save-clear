@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml/badge.svg)](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml)
 [![License](https://img.shields.io/github/license/lucas-saldanha-werneck/save-clear)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.32.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.33.0-blue)](CHANGELOG.md)
 [![save-clear score](https://img.shields.io/badge/skill%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 [![plugin score](https://img.shields.io/badge/plugin%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 
@@ -316,7 +316,7 @@ How the `/clear` happens:
 
 | Where Claude runs | What happens |
 |---|---|
-| tmux pane | The Stop hook starts a helper. Before every key it checks that the pane still runs this session and the same process. It types `/clear` only when the session is idle and the prompt is empty. Right before pressing Enter it checks again: same session and process, still idle, and the prompt holds the text it typed and nothing else (spaces and line wraps are ignored). If anything changed, it does not press Enter, leaves the text in the prompt and stops. It confirms that the same process now has a new session id, then types the resume request the same way. |
+| tmux pane | The Stop hook starts a helper. Before every key it checks that the pane still runs this session and the same process. It types `/clear` only when the session is idle and the prompt is empty (a draft the [idle trigger](#idle-trigger-optional) copied moves aside and comes back). Right before pressing Enter it checks again: same session and process, still idle, and the prompt holds the text it typed and nothing else (spaces and line wraps are ignored). If anything changed, it does not press Enter, leaves the text in the prompt and stops. It confirms that the same process now has a new session id, then types the resume request the same way. |
 | iTerm2 tab (macOS), no tmux | Claude tells you to type `/clear`. Through AppleScript the helper cannot see whether the prompt is empty or the session idle, so it does not type there. |
 | `claude --bg` session | The helper waits up to 60 seconds for the job to leave the working state; if it does not, it types nothing and re-arms. It also types nothing if a message arrived after the save. Otherwise it attaches in a hidden tmux session, waits for an idle, empty prompt, types `/clear`, checks the prompt again before Enter, and detaches. It types the resume request only if the job's state file then shows a new conversation id; otherwise the summary comes with your next message. Needs tmux. |
 | Any other terminal | Claude tells you to type `/clear`. |
@@ -492,7 +492,13 @@ to the cache again at full price. It does not check which cache length your acco
 if your sessions use the 5-minute cache, the cache is already cold at 50 minutes and the trigger
 only saves you from re-sending a big context, not from a cache write. The idle trigger runs save-clear in a session you left
 idle for `idle_minutes` (default 50), so the next time you come back the session holds a short
-summary instead of the big context.
+summary instead of the big context. It also has to come before Claude Code's own compaction of an idle
+session, which was seen to start about 54 minutes after the last reply (200k tokens or more).
+
+The clock is the last message of the conversation (yours or Claude's) or a compaction, not the time of the
+transcript file: Claude Code keeps adding bookkeeping records to the file for hours. A run also looks
+almost one interval ahead and waits for a session that is about to reach the limit, so it acts on the
+minute, and one missed run still leaves time.
 
 It is opt-in. Turn it on once, from a clone of this repo or from the installed plugin folder:
 
@@ -506,8 +512,7 @@ On Linux the script prints a cron line for you to add; it changes nothing. The j
 folder you ran `install.sh` from, so run it again if that folder moves (a plugin update installs a
 new folder).
 
-Every run, `bin/save-clear-idle` asks `claude agents --json` for interactive, idle sessions and
-types this into a session's tmux pane:
+When a session reaches the limit, `bin/save-clear-idle` types this into its tmux pane:
 
 ```
 save-clear (automatic: session idle for 52 min, context 120k; saving before the prompt cache expires). Run the save-clear skill now in "save and clear" mode. ...
@@ -515,15 +520,17 @@ save-clear (automatic: session idle for 52 min, context 120k; saving before the 
 
 only when all of these hold:
 
-- nothing in the session changed (transcript, subagents, background task output) for between
-  `idle_minutes` and `idle_minutes` + 8 minutes, and never more than 59. Later than that the cache
-  is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or more there is no window
-  and it logs an error and does nothing;
+- its last message is between `idle_minutes` and `idle_minutes` + 8 minutes old, and never more than 59.
+  Later than that the cache is gone anyway, so it leaves old sessions alone. With `idle_minutes` 59 or
+  more there is no window and it logs an error and does nothing;
+- no work is in progress: no turn running, no subagent at work, and no background task that wrote output in
+  the last 10 minutes. A background shell that says nothing (a server, a listener) does not count, although
+  `claude agents` reports such a session as `busy`. A subagent silent for 30 minutes counts as hung;
 - the context is at least `idle_min_tokens` (default 80000);
 - the session has not armed its own `/clear`, and did not arm a resume in the last 15 minutes;
 - after an automatic resume, the context grew 40k tokens or more (a freshly resumed session is not
   saved again every hour);
-- it did not already act during this idle stretch (a stretch ends when the transcript changes). If
+- it did not already act during this idle stretch (a new message starts a new one). If
   it pressed Enter and the session wrote nothing at all, it logs `no-response` once and does not
   type again;
 - the session was not already asked with nothing from you after it. A session that was asked and
@@ -535,17 +542,29 @@ only when all of these hold:
   after it, and the same process is still on the same session id (a `/clear` gives a new id).
   After 2 of those it logs `gave-up`, runs your notify command once and leaves that session alone.
   A request you answered, or one typed into another pane of the same session, is not a failure;
-- the session runs in a tmux pane, that pane runs exactly this session, and the prompt is empty.
-  Right before Enter it checks again that the session is idle and the prompt holds exactly the typed
-  text. If not, it does not press Enter, erases its text if the prompt still holds exactly that, and
-  does not type again during that idle stretch.
+- the session runs in a tmux pane and that pane runs exactly this session. Right before Enter it checks
+  again that no turn is running and the prompt holds exactly the typed text. If not, it does not press
+  Enter, erases its text if the prompt still holds exactly that, and does not type again during that idle
+  stretch.
+
+What can be in the way:
+
+| On the screen | What happens |
+|---|---|
+| A draft in the prompt | It is back in the prompt after the `/clear`, and never submitted. The exact text is first copied to `drafts/` in the state folder (readable by you only, deleted after 7 days), then Claude Code's own stash (`Ctrl+S`) holds it while save-clear types. If the user changed the draft meanwhile, save-clear stops and leaves it there |
+| A draft with pasted text or an image, or one that cannot be copied for another reason (vim mode, rebound keys, prompt history off, no colors) | Nothing is pressed. One log line and one notification |
+| A question from Claude (`AskUserQuestion`) with no answer started | `Esc` closes it. The summary keeps it as unanswered, and the next conversation asks the same question again |
+| A question you started to answer, a permission prompt, any other dialog or menu | Nothing is pressed. One log line and one notification |
+| Someone at the keyboard (a key in the last minute), with a draft or a question open | It waits for the next run |
+
+A session past the limit that is not asked gets one line in `save-clear.log` per reason and idle stretch.
 
 Sessions outside tmux (a plain terminal, iTerm2 without tmux, the desktop app, an IDE) are skipped:
-there is no safe way to check for an empty prompt there. Decisions go to `save-clear.log` with the
+there is no safe way to check the prompt there. Decisions go to `save-clear.log` with the
 tag `[idle]`. See what it would do right now with `bin/save-clear-idle --dry-run`.
 
-Most runs start no process: it looks at transcript times first and asks `claude agents --json` only
-when one is in the window. The job gets the `PATH` and `CLAUDE_CONFIG_DIR` (if set) of the shell you
+Most runs start no process: Claude Code's session files (`~/.claude/sessions`) name the live sessions, it reads
+the end of their transcripts, and asks `claude agents --json` only when one is past the limit. The job gets the `PATH` and `CLAUDE_CONFIG_DIR` (if set) of the shell you
 ran `install.sh` from; if your sessions use another config folder, set it and run `install.sh` again
 (no transcripts found is logged once). The job's own errors go to `idle-job.log` in the state folder.
 On Linux, `--interval` must be whole minutes that divide the hour (60, 120, 180, 240, 300, 360, 600, 720,
@@ -669,7 +688,14 @@ idle trigger, run `./install.sh --uninstall` first (on Linux, remove the cron li
   change, the helper only skips the resume request. The desktop app session matching relies on the `CLAUDE_CODE_HOST_SESSION_ID` variable,
   which was not checked from inside the app here. IDE sessions were not tested live; matching them
   by process id assumes `/clear` there keeps the same process, as in the terminal.
-- The idle trigger is tested with a fake `claude agents --json`, a fake tmux and transcripts with
+- The idle trigger was run live on Claude Code 2.1.358 in throwaway tmux sessions, with a limit of seconds
+  instead of 50 minutes: bookkeeping writes to the transcript, a silent background shell, a draft of several
+  lines (identical after the `/clear`), an open question with a draft (both back after the `/clear`), a running
+  subagent, growing output, a permission prompt and a pasted draft (left alone). The draft and question
+  steps read Claude Code's screen and keys; if a new version changes them, the checks fail and nothing is
+  pressed. Claude Code's stash also brought pasted text and images back whole, but their content cannot be copied
+  to disk first, so those drafts are left alone.
+- In the unit tests the idle trigger runs with a fake `claude agents --json`, a fake tmux and transcripts with
   set modification times, and `install.sh` with a fake HOME and a fake `launchctl`. The real launchd
   job was not loaded in the tests. On Windows, CI skips the tests that type into tmux and the
   `install.sh` tests.

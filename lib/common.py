@@ -7,6 +7,8 @@ Files (all under the state folder: $SAVE_CLEAR_STATE_DIR, else $CLAUDE_PLUGIN_DA
   app-wait/<session>.json  desktop app: this session's clear is held until its background subagents finish
   cap/<session>.json   context size when the token-limit hook last asked for a save-clear
   idle/<session>.done  last idle stretch the idle trigger (bin/save-clear-idle) already handled
+  drafts/              text found in a prompt at an idle save (readable by you only; deleted after 7 days)
+  open-question/<session>.json  a question dialog the idle trigger closed, asked again after the clear
   config.json          plugin options, copied here by the SessionStart hook so bin/ commands see them
   save-clear.log       one line per decision
 
@@ -482,6 +484,24 @@ def claude_bin():
     return os.environ.get("SAVE_CLEAR_CLAUDE") or shutil.which("claude") or os.path.join(HOME, ".local", "bin", "claude")
 
 
+def sessions_dir():
+    """Where Claude Code keeps one <pid>.json per running session (status, sessionId, waitingFor...)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+    return os.path.expanduser(os.environ.get("SAVE_CLEAR_SESSIONS_DIR") or os.path.join(base, "sessions"))
+
+
+def session_status(agent):
+    """The status of one `claude agents --json` entry: "idle", "busy", "waiting", or "shell".
+
+    "shell" = the turn is over and only background shells run (a server, a listener). `claude agents` calls
+    that "busy" (seen on 2.1.358); Claude Code's own session file tells the two apart."""
+    d = read_json(os.path.join(sessions_dir(), f"{agent.get('pid')}.json"))
+    if agent.get("status") == "busy" and isinstance(d, dict) and d.get("status") == "shell" \
+            and d.get("sessionId") == agent.get("sessionId"):
+        return "shell"
+    return str(agent.get("status") or "")
+
+
 def tmux_bin():
     found = shutil.which("tmux")
     if found:
@@ -614,6 +634,11 @@ def plugin_version():
 def resume_turn_marker(session_id):
     """Marker file: this session is in the first turn after a resume (no question dialog allowed)."""
     return os.path.join(RESUME_TURN_DIR, re.sub(r"[^A-Za-z0-9_.-]", "_", session_id) + ".json")
+
+
+def open_question_path(session_id):
+    """A question dialog the idle trigger closed in this session: asked again after the /clear."""
+    return os.path.join(STATE, "open-question", re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "") + ".json")
 
 
 def now_ms():
@@ -1481,6 +1506,68 @@ def clean(line):
     return ANSI.sub("", DIM.sub("", line)).replace("\u00a0", " ")
 
 
+SIDE_BORDER = "\u2502"  # "│": the left edge of a side pane (a mod panel) drawn beside the chat
+
+
+def without_side_pane(lines, apply_to=None):
+    """The lines cut at the border of a side pane, when one is drawn to the right of the chat.
+
+    A mod panel (assumptions, plan) puts its own text on the same screen rows as the chat, so a row reads
+    " ☐ save-clear   │? A154 ...". The border is the column where "│" sits on most rows; a table or a box
+    in the chat does not fill most rows. apply_to: cut these lines (same columns) instead."""
+    target = lines if apply_to is None else apply_to
+    rows = [ln for ln in lines if ln.strip()]
+    if len(rows) < 4:
+        return target
+    counts = {}
+    for ln in rows:
+        for c, ch in enumerate(ln):
+            if ch == SIDE_BORDER and c >= 20:
+                counts[c] = counts.get(c, 0) + 1
+    if not counts:
+        return target
+    col, n = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if n < len(rows) * 0.6:
+        return target
+    out = []
+    for ln, t in zip(lines, target):
+        cut = col
+        # a wide character (emoji) earlier on the row moves the border by a column or two
+        for c in range(max(0, col - 3), min(len(ln), col + 4)):
+            if ln[c] == SIDE_BORDER:
+                cut = c
+                break
+        out.append(t[:cut].rstrip())
+    return out
+
+
+def prompt_box(text):
+    """The input box as drawn by current Claude Code: the rows between its two border lines, or None when
+    the screen has no such box (a dialog is open, or an older layout).
+
+    {"rows": [...], "clipped": bool, "around": [...]}. rows: the text, without the prompt sign and the dim
+    hint. clipped: a long draft shows only some of its rows ("↑ 56 more" in the border). around: the lines
+    just above and all lines below the box, where Claude Code writes its short notes ("draft stashed")."""
+    raw = (text or "").splitlines()
+    plain = [ANSI.sub("", ln).replace("\u00a0", " ") for ln in raw]
+    # dim text becomes spaces here, so the columns still match `plain`
+    solid = [ANSI.sub("", DIM.sub(lambda m: " " * len(ANSI.sub("", m.group(0))), ln)).replace("\u00a0", " ")
+             for ln in raw]
+    solid, plain = without_side_pane(plain, solid), without_side_pane(plain)
+    edges = [i for i, ln in enumerate(plain) if ln.startswith("\u2500" * 3)]
+    if len(edges) < 2 or edges[-1] - edges[-2] < 2:
+        return None
+    top, bottom = edges[-2], edges[-1]
+    rows = solid[top + 1:bottom]
+    clipped = bool(re.search(r"[\u2191\u2193] \d+ more", plain[top] + plain[bottom]))
+    if rows[0].startswith("\u276f"):
+        rows[0] = " " + rows[0][1:]
+    elif not clipped:
+        return None
+    return {"rows": [r.strip() for r in rows], "clipped": clipped,
+            "around": plain[max(0, top - 3):top] + plain[bottom + 1:]}
+
+
 def _prompt_line(lines):
     """Index of the input prompt's \u276f line, or None. The slash-command menu under the input box marks
     its selected item with \u276f too, indented and also right under a border (seen live:
@@ -1495,7 +1582,10 @@ def _prompt_line(lines):
 
 
 def prompt_text(text):
-    """Text typed after the \u276f prompt (without the dim hint); None if there is no prompt."""
+    """Text typed after the \u276f prompt (without the dim hint), its first line; None if there is no prompt."""
+    box = prompt_box(text)
+    if box:
+        return next((r for r in box["rows"] if r), "")
     lines = text.splitlines()
     i = _prompt_line(lines)
     if i is None:
@@ -1505,6 +1595,9 @@ def prompt_text(text):
 
 def prompt_block(text):
     """Everything after the \u276f prompt, wrapped lines included; None if there is no prompt."""
+    box = prompt_box(text)
+    if box:
+        return " ".join(r for r in box["rows"] if r)
     lines = text.splitlines()
     i = _prompt_line(lines)
     if i is None:
@@ -1534,6 +1627,17 @@ def is_terminal_reply(t):
 
 def squash(t):
     return "".join((t or "").split())
+
+
+def prompt_holds(screen_text, text):
+    """True when the prompt holds exactly `text` (spaces and line wraps are ignored). A long text in a
+    short window shows only its last rows: then those rows must be the end of `text`."""
+    block = prompt_block(screen_text)
+    if block is None:
+        return False
+    box = prompt_box(screen_text)
+    shown, want = squash(block), squash(text)
+    return shown == want or bool(box and box["clipped"] and len(shown) >= 20 and want.endswith(shown))
 
 
 def draft_why(screen_text):
