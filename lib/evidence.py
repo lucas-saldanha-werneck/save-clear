@@ -877,12 +877,12 @@ NEGATED = re.compile(
     r"|no (?:se |fue |esta |se ha )?(?:hizo|pudo|(?:hech|termin|complet|cancel)\w*)"
     r"|pas (?:encore |ete )*(?:fait|termine|annule|complete)e?|nicht (?:erledigt|gemacht|getan|fertig|abgeschlossen|abgebrochen))\b")
 # When unsure, keep the item: one that comes back is marked and seen, one that closes by mistake is silently lost.
-DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|(?:a)?waiting|wip|"
+DOUBT = re.compile(r"\b(?:not|never|\w+n't|nao|nunca|pas|nicht|nie|if|maybe|perhaps|partly|partially|pending|needs work|(?:a)?waiting|wip|"
                    r"in progress|ongoing|blocked|unfinished|incomplete|talvez|parcial(?:mente)?|pendente|pendiente|faltam?|"
                    r"aguardando|em andamento|e[mn] curso|en progreso|bloquead[oa]|no se|e[nm] process?o|(?:a|por|sin|sem) (?:hacer|fazer|terminar|empezar|comecar))\b"
                    r"|[?\u274c]|~~|^\W*(?:no|open|abert[oa]|abiert[oa])\W*$"
-                   # "todo" is also "all" in Spanish: "todo listo" is finished
-                   r"|^\W*to-?do\b(?! (?:list|hech|ok\b|bien|funcion|correct|complet|termin|resuelt|en orden|verde|salio))")
+                   # "todo" is also "all" in Spanish and Portuguese: "todo listo", "todo o fluxo testado"
+                   r"|(?<!removed )\bto-?do\b(?! (?:list|hech|ok\b|bien|funcion|correct|en orden|verde|salio|(?:os?|el|lo|mundo|dia)\b))")
 # After a finished verb these say something else: "Verified that the tests still work".
 STILL = re.compile(
     r"\b(?:(?:still|remains|ainda|continua|segue|sigue|permanece) (?:esta )?(?:open|abert|abiert|need|runn|work|fail|in\b|em\b|en\b|sem|sin)\w*|"
