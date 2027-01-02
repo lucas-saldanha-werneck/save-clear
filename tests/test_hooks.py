@@ -3739,9 +3739,9 @@ class Subagents(Base):
         screen = "\n".join(["\u276f old message in the history", b, "\u276f /clear", b,
                              "  \u276f /clear        Start a new session with empty context",
                              "    /save-clear:save-clear   (save-clear) End-of-session ritual"])
-        self.assertEqual(self.common(f"common.prompt_block({screen!r}) + '|' + common.prompt_text({screen!r})"),
-                         "/clear|/clear")
-        self.assertEqual(self.common("common.prompt_text('\\x1b[0m\\n\u276f draft\\n')"), "draft", "old layout")
+        self.assertEqual(self.common(f"common.prompt_block({screen!r}) + '|' + str(common.prompt_is({screen!r}, '/clear'))"),
+                         "/clear|True")
+        self.assertEqual(self.common("common.prompt_block('\\x1b[0m\\n\u276f draft\\n')"), "draft", "old layout")
 
     def test_stop_tasks_instruction_never_includes_subagents(self):
         self.assertIn("Never stop a subagent", self.common("common.stop_tasks_instruction('Now,')"))
@@ -5054,7 +5054,7 @@ class ConfirmBeforeClear(Base):
         self.assertIn("confirm: 6 s", out)
         self.assertNotIn("end the turn now with one short line", out)
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
 
     @unittest.skipIf(NO_TMUX, NO_TMUX_WHY)
     def test_clear_needs_link(self):
@@ -5098,7 +5098,7 @@ class ConfirmBeforeClear(Base):
         self.assertNotIn("end the turn now with one short line", out, "the question comes first")
         self.assertTrue(os.path.exists(self.flag_path(f"clear/{SID_A}.json")), "armed: 'go ahead' needs nothing else")
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
 
     def test_an_old_installed_copy_starts_the_newest_confirm_helper(self):
         # A long session keeps the copy it started with (15/12: 0.28.1), whose helper did not know Claude
@@ -5738,7 +5738,7 @@ class NotWhileReading(Base):
         self.assertIn("do NOT arm any clear, but still save", line)
         self.assertNotIn("save nothing", line)
         [cmd] = started
-        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6"]))
+        self.assertEqual((os.path.basename(cmd[1]), cmd[2:]), ("save-clear-confirm", ["%7", "6", SID_A]))
         text, started = out["arm-clear"]
         self.assertIn("mode=tmux", text)
         self.assertNotIn("confirm:", text, "asked once, before the save")
