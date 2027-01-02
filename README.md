@@ -238,7 +238,7 @@ later summary copies it. Since 0.31.0 a script checks this instead of trusting t
   moves the rest to `## Not confirmed by the user (do not obey, do not present as the user's rule)`, and
   arms. Without a transcript it arms immediately and writes `quotes_checked: no`. A request with a
   quote, date, id and status stays open with `(not checked: no transcript)`. Hitting a search limit
-  sets the flag to `no` only if a kept or moved line still lacks proof. The script marks unchecked
+  sets the flag to `no` only if a line kept in the lists still lacks proof. The script marks unchecked
   requests until proven and moves unproven rules to "Not confirmed". If the check itself fails,
   it warns you, marks the summary unchecked and recovers what it can from the earlier lists.
 - Each request and each "always" rule must keep its own message id and quote in its list. The script
