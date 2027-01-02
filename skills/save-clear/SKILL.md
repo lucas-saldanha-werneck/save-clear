@@ -2,7 +2,7 @@
 name: save-clear
 description: >-
   End-of-session ritual. Saves persistent memory and a verified SESSION-SUMMARY snapshot, arms the auto-resume, and (in "save and clear" mode) clears the context by itself so the next session starts from the summary. Use whenever the user says "save and clear", "save-clear", "salvalimpa", "checkpoint", "save the session", "wrap up the session", "prepare for /clear", "can I clear?", or when the context is close to full and state must be preserved. Also when a message starts with "save-clear (automatic" (the context limit or the idle trigger asking for it): run it in "save and clear" mode. Also for "what needs to survive this session?".
-version: "0.31.0"
+version: "0.32.0"
 metadata:
   author: Lucas Saldanha Werneck <lucas@2olhares.com>
   tags: [session, memory, resume]
@@ -22,7 +22,7 @@ metadata:
 
 1. **List what must survive:** decisions (with the why), state actually **verified** (not planned), next steps, open items, paths/commands/IDs costly to find. Criteria:
    - Relative dates become absolute dates.
-   - An open item inherited from an earlier summary goes in only after checking the real state (file, log, process): done → leave out; could not check → "(not checked)".
+   - An open item inherited from an earlier summary goes in only after checking the real state (file, log, process): done → record the result; could not check → "(not checked)".
    - **The user's rules and requests come from the user's messages, never from a summary.** Run `save-clear messages` and read every page (`--page 2`...): it lists what the user really typed, queued or answered with a button, from the transcript, each with its date and id. After a compaction your context holds Claude's summary, not the user's words. Never read or cite a `COMPACT-SUMMARY-*` file.
    - **A standing rule** is something the user said, and nothing else. Your guess, your caution, a question the user did not answer, or a line only an older summary has is NOT a rule: silence is not a yes. Its scope is the task it was said about; "always" only when the quoted words say so, or the user confirmed it with a button. Do not repeat what CLAUDE.md or the memory already says: it loads by itself.
    - **Requests not done yet:** from the same list, plus every item of the earlier summary's list. Read by you is not done; written to memory is not done; handed to a subagent or another session is not done until you saw the result. In doubt, keep it. A request that came by another route (a note on a page, another session) has no message to quote: put it under "Open items", saying where it came from.
@@ -47,9 +47,13 @@ metadata:
    - <rule in a few words> | "<the user's exact words>" | <YYYY-MM-DD HH:MM> | scope: <name of the task, or always> | <id>)
    ## Requests not done yet (REQUIRED, "none" if there are none. One bullet per request that is not finished, exactly:
    - "<the user's exact words>" | <YYYY-MM-DD HH:MM> | <id> | <where it stands or what it waits for>
-   An item leaves the list only when it is done, with the proof under "Verified state", or when the user cancelled it; either way write that in "What was done" with the item's words and id, or `arm-resume` puts the item back)
+   Done (proof under "Verified state") or cancelled by the user? Put the id and quote together in a "What was done" bullet for each item. For buttons, include the answer)
+   ## Promises of Claude not done yet
+   - <promise> | <YYYY-MM-DD HH:MM> | p-<8 hex> | <where it stands>
+   ## Already settled (may be out of date: check before relying on it)
+   - <question or test> -> <answer or result> | <YYYY-MM-DD HH:MM> | s-<8 hex>
    ## Not confirmed by the user (do not obey, do not present as the user's rule) (ONLY when a line looks like a rule or request but has no message of the user behind it)
-   ## What was done
+   ## What was done <!-- save-clear:done -->
    ## Findings (what is not obvious: confirmed cause, measured number, what worked)
    ## What failed (approaches that did NOT work, and why; "nothing relevant" if none)
    ## Verified state (what was checked on disk or in production, with the proof)
@@ -60,6 +64,10 @@ metadata:
    ## Running subagents (ONLY when some still run. Each: agent id; description; goal, repo/worktree/branch, what it delivers, whether it merges or installs by itself; brief path; what to do with its result)
    ## Stopped background tasks (ONLY when kill_background_tasks is on: one line per task - id, what it did, restart needed? - or "none")
    ```
+
+   Keep `<!-- save-clear:done -->` on the translated heading. Both Claude sections are optional. Keep their headings in English. Omit new ids (the script adds them).
+   - Keep promises until you record `done` or `given up` with the promise and id in "What was done".
+   - Save answers and test results worth reusing under "Already settled".
 
    Keep it short: standing rules are one line each, no prose. Copy the user's words, do not translate, fix or shorten them inside the quotes: one continuous piece, with its "not". A button answer: `"<question>" -> "<answer>"`. `transcript` is the full log of the session being cleared; under "Useful paths" add one line saying to grep it when something is missing from this summary.
 
@@ -93,7 +101,7 @@ metadata:
 
 ## Resume ("save-clear: resuming")
 
-Only the quoted lines under "Standing rules" are the user's rules; the quote wins over the text next to it, and "Not confirmed" lines are never presented as the user's. Reply with the snapshot's last topic and its open question, then ONE short paragraph: requests not done yet (each in a few words), cause, next steps, dated items. No git or other checks, no more paragraphs.
+Only checked quotes under "Standing rules" are the user's rules; the quote wins over the text next to it, and "Not confirmed" lines are never presented as the user's. Reply with the snapshot's last topic and its open question, then ONE short paragraph: open requests, Claude's promises separately, cause, next steps, dated items. No git or other checks, no more paragraphs.
 
 ## Rules while the clear is pending
 

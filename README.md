@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml/badge.svg)](https://github.com/lucas-saldanha-werneck/save-clear/actions/workflows/test.yml)
 [![License](https://img.shields.io/github/license/lucas-saldanha-werneck/save-clear)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.16.1-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.32.0-blue)](CHANGELOG.md)
 [![save-clear score](https://img.shields.io/badge/skill%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 [![plugin score](https://img.shields.io/badge/plugin%20score-98.8%20A-brightgreen)](https://github.com/NVIDIA/SkillEvaluator)
 
@@ -42,7 +42,7 @@ You see one line:
 save-clear: summary of the previous session loaded. Send any message (e.g. ok) to see it.
 ```
 
-Claude sees this (output of a real run, path shortened):
+For example, Claude sees a message like this one.
 
 ```
 ## Previous session (auto-resume)
@@ -68,8 +68,12 @@ CSV export works; the open question is whether totals include tax.
 - Do not send anything to the client | "don't send them anything until I check the totals" | 2026-11-08 09:31 | scope: billing export | u-5d1c0a7e
 ## Requests not done yet
 - "add the tax column too" | 2026-11-08 09:40 | u-91b2c3d4 | not started, waits for the answer on totals
-## What was done
-...
+## Promises of Claude not done yet
+- I will rerun the export test | 2026-11-08 09:42 | p-1370ec1d | waiting for the new fixture
+## Already settled (may be out of date: check before relying on it)
+- CSV quoting test -> passed | 2026-11-08 09:35 | s-041766ae
+## What was done <!-- save-clear:done -->
+- Done u-0c1b82d3 "quote fields containing commas"
 
 ---
 Continue from the point above. If the user brings a completely new topic, ignore this context and do what they ask.
@@ -226,15 +230,34 @@ later summary copies it. Since 0.31.0 a script checks this instead of trusting t
 - `save-clear arm-resume` refuses to arm when a line fails, names it and says how to fix it. It fails when
   the quote is not in that message, when the quote leaves out the "not" right before it, when the date or
   id is wrong (a wrong time is corrected), or when the scope is "always" (or a whole project or folder) and the quoted words do not
-  say so. A yes to a button question that says "always" counts; a question you did not answer does not.
+  say so. A whole message as short as "ok" counts. For a button, quote the question and answer
+  together, even when the answer contains ` -> `. A yes to a question that says "always" counts.
 - A line carried from an earlier summary is checked in the transcript it came from, found through
   `previous_snapshot`. That an older summary has it proves nothing.
 - No endless loop: on the third try the script completes the date and id of a line whose quote is real,
   moves the rest to `## Not confirmed by the user (do not obey, do not present as the user's rule)`, and
-  arms. The same happens at once when the transcript cannot be found.
-- A proven request, or a proven "always" rule, that vanished from the new summary is put back. An unproven
-  line of the earlier summary goes to the not-confirmed section. So does everything in summaries from
-  before 0.31.0 whose words are not found.
+  arms. Without a transcript it arms immediately and writes `quotes_checked: no`. A request with a
+  quote, date, id and status stays open with `(not checked: no transcript)`. Hitting a search limit
+  sets the flag to `no` only if a line kept in the lists still lacks proof. The script marks unchecked
+  requests until proven and moves unproven rules to "Not confirmed". If the check itself fails,
+  it warns you, marks the summary unchecked and recovers what it can from the earlier lists.
+- Each request and each "always" rule must keep its own message id and quote in its list. Case matters
+  here, so `curl -i` and `curl -I` stay distinct. Request bullets count under any subheading of
+  `## Requests not done yet`. The script restores missing items with `[left the list without a word, check]`.
+  It still looks up quotes from summaries written before 0.31.0 to recover missing ids.
+  Repeating the words without an id could hide another request with the same words, so it never closes one.
+- To close an item, put its id and quote in one bullet or table row under `## What was done`.
+  The heading can have a suffix such as "today". Keep `<!-- save-clear:done -->` when translating it.
+  The id and exact quote alone suffice for a request, even when the bullet wraps or the quote
+  contains `|`. Keep punctuation inside the quotes to distinguish requests such as "test C++" and
+  "test C#". For buttons, the answer must appear outside the question. You can add a status
+  and explain it: `done, 3 rounds; not tested on Windows` closes the item. A first clause with a
+  negation, a question or a doubt (`**not** done`, `pending`, `maybe`) keeps it open for review.
+- A bullet can also cite a confirmation id or close several items. A shortened quote needs four
+  consecutive words (all words if shorter) that distinguish the item from others named in the entry.
+  If two requests start with "run the tests on", include the platform too. The check considers id
+  collisions in transcripts it read to verify the lists. It skips searching older transcripts just
+  for collisions. Fences, subheadings and other sections separate completion entries.
 - The summary says whether the session compacted (`compacted:`), and one that names a `COMPACT-SUMMARY-*`
   or `EMERGENCY-COMPACT-*` file is refused.
 - A name in the rule that the quote does not have is marked on the line (`not in the quote: Alice`).
@@ -246,7 +269,8 @@ What this does not do:
   the rule so you, and the next session, can see the stretch; the next session is told that the quote wins.
 - It does not control what Claude Code's own compaction writes, nor what Claude does with it until the
   next save.
-- It does not know that a rule ended. Claude drops a rule about one task when the task is over.
+- Claude drops a task rule when its task ends. If a proven task rule disappears without a closing
+  entry, the script names it in a `check:` note and leaves it off the list.
 - Order words are looked up in a fixed list ("always", "never", "from now on"... in English, Portuguese,
   Spanish, French, German, Italian and a few in Chinese, Japanese and Korean). A lasting order without
   such a word ("the old form is closed") cannot be "always": it needs a named scope, or a button answer.
@@ -256,6 +280,22 @@ What this does not do:
 - Claude Code deletes old transcripts (`cleanupPeriodDays`, 30 days by default). A rule whose transcript
   is gone moves to the not-confirmed section. Rules meant to last belong in `CLAUDE.md`.
 - What is written after `arm-resume` (`## After the save`) is not checked, and the next session is told so.
+
+### Claude's promises and settled results
+
+The two optional sections in the [example](#what-claude-sees) hold Claude's own notes. They need
+no transcript check. Leave out new ids and `arm-resume` generates them from the promise or the
+question or test. Changing the date, progress or answer keeps the id. `dir --project` shows both
+lists separately from your requests and rules.
+
+The resume names open promises separately. A missing promise comes back with the same warning as a
+missing request. To retire it, use the same id and words convention under "What was done" and
+include `done` or `given up`, even in a translation.
+
+Use a spaced arrow between the test and its result, as in `user->login() -> passed`.
+Settled results come back newest first. Check them before relying on them. The section holds up to
+20 lines and 4,000 characters including one count of items left in earlier summaries. If new results
+alone overflow the limit, the file keeps the extras under "More results from this save".
 
 ### Who gets the summary, and how the clear happens
 

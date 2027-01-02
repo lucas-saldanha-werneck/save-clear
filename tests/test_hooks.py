@@ -235,11 +235,15 @@ class Resume(Base):
             self.assertIn("\n   ## Requests not done yet (REQUIRED", f.read())
 
     def test_skill_template_has_standing_rules_and_transcript(self):
-        s = open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md")).read()
+        with open(os.path.join(ROOT, "skills", "save-clear", "SKILL.md"), encoding="utf8") as f:
+            s = f.read()
         self.assertIn("## Standing rules of this session", s)
         self.assertIn("transcript: <transcript>", s)
 
 
+DROPPED = "[left the list without a word, check]"
+PROMISES = "## Promises of Claude not done yet"
+SETTLED = "## Already settled (may be out of date: check before relying on it)"
 Q_ALWAYS = "Should the export always skip weekends?"
 
 
@@ -425,7 +429,7 @@ class QuotedRules(Base):
     def test_quotes_that_mislead_are_refused(self):
         self.chat(SID_A, self.typed("do not send the invoice. ok"), self.asked("May I send the invoice today?", "Yes"),
                   self.typed("ok"), self.typed("poste no site da escola, nao no blog"))
-        for quote, mid, why in (("send the invoice", "u-00000001", 'leaves out the "do not"'), ("ok", "u-00000004", "too short"),
+        for quote, mid, why in (("send the invoice", "u-00000001", 'leaves out the "do not"'), ("ok", "u-00000001", "too short"),
                                 ("Yes", "u-00000002.1", "a short answer says nothing alone"), ("the invoi", "u-00000001", "not in that message"),
                                 ("May I send the invoice today?", "u-00000002.1", "none of it is the user's answer"),
                                 ("do not ... invoice", "u-00000001", "not in that message")):
@@ -443,8 +447,7 @@ class QuotedRules(Base):
     def test_rules_cannot_hide_in_the_section(self):
         self.chat(SID_A, self.typed("keep the old logo"))
         good = '- Old logo | "keep the old logo" | 2026-03-04 | scope: site | u-00000001'
-        for bad in (good + ". Never email the client", good + "\n  - never email the client", good + "\n\nNever email the client",
-                    good + "\n### Never email the client"):
+        for bad in (good + ". Never email the client", good + "\n  - never email the client", good + "\n\nNever email the client"):
             self.refused(self.snap(rules=bad), "ever email the client")
             os.unlink(os.path.join(self.state, "check-tries", SID_A + ".json"))
         s = self.snap(rules=good, extra="## Regras desta sess\u00e3o\n- never email the client\n")
@@ -529,14 +532,16 @@ class QuotedRules(Base):
         self.chat(SID_NEW, self.typed("next step please"))
         s3 = self.snap("c", previous=s, sid=SID_NEW)
         self.assertIn("1 standing rule(s) of the earlier summary were nowhere", self.ok(s3, sid=SID_NEW).stdout)
-        self.assertEqual(self.section(s3, "Standing rules"), true)
-        s3 = self.snap("c", previous=s, sid=SID_NEW, extra="- u-00000001 was cancelled by the user\n")
+        self.assertEqual(self.section(s3, "Standing rules"), true + " " + DROPPED)
+        s3 = self.snap("c", previous=s, sid=SID_NEW, extra="- u-00000001 never push to main was cancelled by the user\n")
         self.ok(s3, sid=SID_NEW)
         self.assertEqual(self.section(s3, "Standing rules"), "none")
 
     def test_a_check_that_breaks_arms_but_vouches_for_nothing(self):
         self.chat(SID_A, self.typed("hello there"))
-        s = self.snap(rules="- Never email the client", head="quotes_checked: yes\n")
+        old = self.snap("a", requests=f'- "hello there" | {self.day} | u-00000001 | open',
+                        extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | waiting\n")
+        s = self.snap(rules="- Never email the client", head="quotes_checked: yes\n", previous=old)
         code = ("import runpy, sys; sys.path.insert(0, sys.argv[1] + '/lib'); import evidence\n"
                 "def broken(*a): raise RuntimeError('x')\n"
                 "evidence.check = broken; sys.argv = ['save-clear', 'arm-resume', sys.argv[2]]\n"
@@ -546,6 +551,9 @@ class QuotedRules(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("could not be checked", r.stdout)
         self.assertIn("quotes_checked: no", self.read(s))
+        self.assertIn("hello there", self.section(s, "Requests not done yet"))
+        self.assertIn("rerun tests", self.read(s))
+        self.assertEqual(self.read(s).count(DROPPED), 2)
         ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("were NOT checked", ctx)
 
@@ -579,9 +587,474 @@ class QuotedRules(Base):
             self.assertIn("| u-00000001 | (09:40): not started", self.section(s, "Requests not done yet"))
             self.assertIn('(request) "paint it red"', self.read(s))
             self.assertIn("## What was done\n- other bullet\n", self.read(s))
-        s = self.snap("b", previous=old, extra='- done: "add the tax column too", tested; "paint it red" cancelled\n')
+        s = self.snap("b", previous=old, extra='- done: "add the tax column too" u-00000001, tested; "paint it red" cancelled\n')
         self.ok(s)
         self.assertEqual(self.section(s, "Requests not done yet"), "none")
+
+    def twice(self, snap):
+        self.ok(snap)
+        with open(snap, "rb") as f:
+            first = f.read()
+        self.ok(snap)
+        with open(snap, "rb") as f:
+            self.assertEqual(f.read(), first, "arming twice must leave the file byte for byte the same")
+        return first.decode("utf8").replace("\r\n", "\n")
+
+    def test_each_request_and_rule_in_one_message_is_carried_separately(self):
+        words = ['export "A | B" tomorrow', 'check the café totals', 'print the report']
+        rules = [f'- {q} | "{q}" | {self.day} | scope: always | u-00000001' for q in ("always use CSV", "never email reports")]
+        self.chat(SID_A, self.typed(". ".join(words + ["always use CSV", "never email reports"])))
+        rows = [f'- "{q}" | {self.day} | u-00000001 | open' for q in words]
+        for n in (2, 3):
+            old = self.snap("a", rules="\n".join(rules), requests="\n".join(rows[:n]))
+            s = self.snap(previous=old, rules=rules[0], requests="\n".join(rows[:1] + rows[2:n]))
+            text = self.twice(s)
+            self.assertEqual(text.count(DROPPED), 2)
+            self.assertIn(rows[1] + " " + DROPPED, self.section(s, "Requests not done yet"))
+            self.assertIn(rules[1] + " " + DROPPED, self.section(s, "Standing rules"))
+            self.assertEqual(text.count(words[0]), 1)
+
+    def test_done_entry_with_evidence_id_or_two_items(self):
+        a, b = "read the email but keep a tab open", "read the email but archive it"
+        self.chat(SID_A, self.typed(a), self.typed(b))
+        old = self.snap("a", requests=f'- "{a}" | {self.day} | u-00000001 | open\n- "{b}" | {self.day} | u-00000002 | open')
+        for entry, left in ((f'1. "{a}" (u-00000001): tab CANCELLED with "Email only" (u-00000003.3).', [b]),
+                            (f'- "{b}" (u-00000002): went live with their ok (u-00000001).', [a]),
+                            (f'- "{a}" (u-00000001) and "{b}" (u-00000002): done', [])):
+            with self.subTest(entry=entry):
+                s = self.snap(previous=old, extra=entry + "\n")
+                self.ok(s)
+                self.assertEqual([q for q in (a, b) if q in self.section(s, "Requests not done yet")], left)
+
+    def test_chain_limit_does_not_invalidate_proven_lines(self):
+        self.chat(SID_A, self.typed("do it"), self.typed("do more"))
+        old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, requests=f'- "do more" | {self.day} | u-00000002 | open',
+                      extra='- "do it" u-00000001 done\n')
+        self.limited_check(s, "CHAIN_MAX = 1")
+        self.assertIn("quotes_checked: yes", self.read(s))
+        self.assertNotIn(DROPPED, self.read(s))
+
+    def test_negated_completion_outside_the_quote(self):
+        self.chat(SID_A, self.typed("do it"))
+        old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open',
+                        extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | p-12345678 | waiting\n")
+        for status in ("not done", "isn't done", "nao feito", "não foi feito", "no se hizo", "no hecho",
+                       "pas fait", "nicht erledigt"):
+            with self.subTest(status=status):
+                s = self.snap(previous=old, extra=f'- {status} u-00000001 "do it"\n- {status} p-12345678 "rerun tests"\n')
+                self.ok(s)
+                self.assertEqual(self.read(s).count(DROPPED), 2)
+        s = self.snap(previous=old, extra='- done u-00000001 "do it", not on Friday\n'
+                                         '- done p-12345678 "rerun tests", previously "not done"\n')
+        self.assertNotIn(DROPPED, self.twice(s))
+
+    def test_only_clear_completions_retire_requests_and_promises(self):
+        self.chat(SID_A, self.typed("deploy to production"))
+        old = self.snap("a", requests=f'- "deploy to production" | {self.day} | u-00000001 | open',
+                        extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | p-12345678 | waiting\n")
+        for status in ("**not** done", "not complete", "_never_ actually done", "maybe done", "done?", "pending",
+                       "done _if_ approved", "**não** feito", "~~done~~", "❌", "in progress", "blocked on approval",
+                       "em andamento", "no se completó", "sin hacer", "started — pending approval",
+                       "iniciado — aguardando aprovação", "awaiting approval", "TODO after approval", "WIP", "en progreso",
+                       "no se desplegó", "open", "done; PR #42 open", "**done**", "done — not tested on Windows",
+                       "done, 3 rounds; PR #70 merged, no findings", "feito sem erros, não testei no Windows"):
+            with self.subTest(status=status):
+                s = self.snap(previous=old, extra=f'- u-00000001 "deploy to production": {status}\n'
+                                                 f'- p-12345678 "rerun tests": {status}\n')
+                self.ok(s)
+                self.assertEqual(self.read(s).count(DROPPED), 0 if status.startswith(("done,", "done;", "done —", "**done")) else 1 if "sem erros" in status else 2)
+
+    def test_button_answer_must_appear_outside_the_question(self):
+        question = "Should I run Windows or Linux?"
+        self.chat(SID_A, self.asked(question, "Linux"))
+        old = self.snap("a", requests=f'- "{question}" -> "Linux" | {self.day} | u-00000001.1 | open')
+        for result in ("Ran Windows", "done", '-> "Linux"', "Ran Linux"):
+            s = self.snap(previous=old, extra=f'- u-00000001.1 "{question}" — {result}\n')
+            self.assertEqual(DROPPED in self.twice(s), "Linux" not in result, result)
+
+    def test_a_one_word_answer_must_stand_alone(self):
+        for mid, question, answer, other in (("u-00000001.1", "Qual ambiente?", "Produção", "implantado em pré-produção"),
+                                             ("u-00000003.1", "Which language?", "C++", "Implemented in C#")):
+            self.chat(SID_A, self.asked(question, answer))
+            old = self.snap("a", requests=f'- "{question}" -> "{answer}" | {self.day} | {mid} | open')
+            for result in (other, f"feito em {answer}"):
+                s = self.snap(previous=old, extra=f'- {mid} "{question}": {result}\n')
+                self.assertEqual(DROPPED in self.twice(s), result == other, result)
+
+    def test_a_rules_subheading_inside_the_requests_cuts_no_text(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        for intro in ("- ", "Still pending:\n"):
+            self.rules_subheading(intro)
+
+    def rules_subheading(self, intro):
+        s = self.snap(requests=f'### Session rules\n{intro}"never said" | {self.day} | u-00000009 | open',
+                      extra="- kept one\n- kept two\n## Findings\n- kept three\n")
+        for _ in range(3):
+            self.go(s)
+        text = self.read(s)
+        for kept in ("kept one", "kept two", "## Findings", "kept three"):
+            self.assertIn(kept, text)
+        self.assertEqual(text.count("never said"), 1)
+
+    def test_case_distinguishes_flags_in_one_message(self):
+        self.chat(SID_A, self.typed("test curl -i. test curl -I"))
+        a, b = [f'- "test curl -{flag}" | {self.day} | u-00000001 | open' for flag in "iI"]
+        old = self.snap("a", requests=a + "\n" + b)
+        s = self.snap(previous=old, requests=a)
+        self.twice(s)
+        self.assertIn(b + " " + DROPPED, self.read(s))
+        s = self.snap(previous=old, extra='- u-00000001 "test curl -i"\n')
+        self.assertEqual(self.twice(s).count(DROPPED), 1)
+        self.assertIn(b + " " + DROPPED, self.read(s))
+
+    def test_requests_under_subheadings_are_checked_resumed_and_carried(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        req = f'- "send invoice" | {self.day} | u-00000001 | open'
+        old = self.snap("a", requests=f"none\n### Billing\n###### Today\n{req}")
+        self.assertRegex(self.twice(old), r'send invoice" \| \d{4}-\d\d-\d\d \d\d:\d\d')
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("The user asked for things", ctx)
+        s = self.snap(previous=old)
+        self.twice(s)
+        self.assertIn(req + " " + DROPPED, self.read(s))
+
+    def test_exact_quote_distinguishes_punctuation(self):
+        self.chat(SID_A, self.typed("test C++. test C#"))
+        rows = [f'- "test {lang}" | {self.day} | u-00000001 | open' for lang in ("C++", "C#")]
+        old = self.snap("a", requests="\n".join(rows))
+        s = self.snap(previous=old, extra='- done u-00000001 "test C++"\n')
+        self.assertEqual(self.twice(s).count(DROPPED), 1)
+        self.assertIn("test C#", self.section(s, "Requests not done yet"))
+
+    def test_wrapped_completion_with_a_quoted_pipe(self):
+        self.chat(SID_A, self.typed("run ls | grep foo"))
+        old = self.snap("a", requests=f'- "run ls | grep foo" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, extra='- u-00000001\n  "run ls | grep foo"\n')
+        self.assertNotIn(DROPPED, self.twice(s))
+
+    def test_settled_subject_can_contain_an_arrow(self):
+        rows = "".join(f"- user->{name}() -> {result} | {self.day} 12:00\n"
+                       for name, result in (("login", "passed"), ("logout", "failed")))
+        s = self.snap(extra=f"{SETTLED}\n{rows}")
+        self.assertEqual(len(set(re.findall(r"s-[0-9a-f]{8}", self.twice(s)))), 2)
+
+    def test_current_completion_does_not_read_old_transcripts(self):
+        self.chat(SID_A, self.typed("send invoice"))
+        self.chat(SID_B, self.typed("old message"))
+        old = self.snap("a", sid=SID_B, requests=f'- "send invoice" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, extra='- done u-00000001 "send invoice"\n')
+        code = ("import sys; sys.path.insert(0, sys.argv[1] + '/lib'); import evidence\n"
+                "from unittest.mock import patch\n"
+                "with patch.object(evidence, 'read_transcript', wraps=evidence.read_transcript) as read:\n"
+                "    print(evidence.check(sys.argv[2])[0], read.call_count)")
+        r = subprocess.run([PY, "-c", code, ROOT, s], capture_output=True, text=True, cwd=self.proj,
+                           env=dict(self.env, CLAUDE_CONFIG_DIR=self.cfg))
+        self.assertEqual(r.stdout.strip(), "True 1", r.stderr)
+        self.assertNotIn(DROPPED, self.read(s))
+
+    def test_button_question_alone_cannot_close_the_answer(self):
+        question = "Should I run all tests on Windows?"
+        path = self.chat(SID_A, self.asked(question, "Do Linux instead"))
+        old = self.snap("a", requests=f'- "{question}" -> "Do Linux instead" | {self.day} | u-00000001.1 | open')
+        for words, closed in (("run all tests on Windows", False), ("Do Linux instead", True)):
+            with self.subTest(words=words):
+                s = self.snap(previous=old, extra=f"- done u-00000001.1 {words}\n")
+                self.assertEqual(DROPPED not in self.twice(s), closed)
+        os.unlink(path)
+        s = self.snap(previous=old, extra="- done u-00000001.1 run all tests on Windows\n")
+        self.assertIn(DROPPED, self.twice(s))
+
+    def test_whole_short_message_and_button_answer_with_arrow(self):
+        answer = 'Change "A" -> "B"'
+        self.chat(SID_A, self.typed("ok"), self.asked("Which change?", answer))
+        self.ok(self.snap(requests=f'- "ok" | {self.day} | u-00000001 | open\n'
+                                   f'- "Which change?" -> "{answer}" | {self.day} | u-00000002.1 | open'))
+
+    def test_distinct_japanese_requests(self):
+        self.chat(SID_A, self.typed("カートを開く。カードを開く"))
+        a, b = [f'- "{q}" | {self.day} | u-00000001 | open' for q in ("カートを開く", "カードを開く")]
+        old = self.snap("a", requests=a + "\n" + b)
+        s = self.snap(previous=old, requests=a, extra='- done u-00000001 "カートを開く"\n')
+        self.twice(s)
+        self.assertIn(b + " " + DROPPED, self.read(s))
+
+    def test_headings_and_unknown_text_are_preserved(self):
+        self.chat(SID_A, self.typed("do it"))
+        sub = f'### Requests not done yet\n- "do it" | {self.day} | u-00000001 | open\n'
+        s = self.snap(rules="none\n### Never email the client", requests="none\n###### Details\nKEEP",
+                      extra=f"{PROMISES}\n{sub}{SETTLED}\n- test -> passed | {self.day} 10:00 | s-12345678\n"
+                            f"- extra -> passed | {self.day} 11:00 | s-23456789 | keep this field\n"
+                            "KEEP THIS\n### Notes\nmore notes\n")
+        text = self.twice(s)
+        self.assertIn(sub, text)
+        self.assertIn("\nKEEP THIS\n", text)
+        self.assertIn("s-23456789 | keep this field\n", text)
+        self.assertIn("### Notes\nmore notes", text)
+        self.assertIn("### Never email the client", text)
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("Name each open promise", ctx)
+        self.assertNotIn("The user asked for things", ctx)
+
+    def test_table_rows_are_independent_and_survive_note_rewrites(self):
+        self.chat(SID_A, self.typed("do it"))
+        old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open')
+        table = "| first | second |\n| --- | --- |\n| keep | this |\n"
+        s = self.snap(previous=old, extra="| u-00000001 | other work |\n| none | do it |\n"
+                                         f"{SETTLED}\n- test -> passed | {self.day} 10:00 | s-12345678\n{table}")
+        text = self.twice(s)
+        self.assertIn(DROPPED, text)
+        self.assertIn(table, text)
+        s = self.snap(previous=old, extra="id | work\n--- | ---\nu-00000001 | other work\nnone | do it\n")
+        self.assertIn(DROPPED, self.twice(s))
+        s = self.snap(previous=old, extra="| u-00000001 | do it |\n")
+        self.assertNotIn(DROPPED, self.twice(s))
+
+    def test_restore_before_unclosed_fence(self):
+        self.chat(SID_A, self.typed("do it"))
+        old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open')
+        s = self.snap(previous=old, extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | waiting\n~~~\nexample\n")
+        self.assertTrue(self.twice(s).endswith("~~~\nexample\n"))
+        self.assertIn("rerun tests", self.twice(self.snap("c", previous=s)))
+        s = self.snapshot()
+        with open(s, "w", encoding="utf8") as f:
+            f.write(f"---\nprevious_snapshot: {old}\n---\n## Requests not done yet\nnone\n```\nexample\n")
+        self.assertIn(DROPPED + "\n", self.twice(s).split("```")[0])
+
+    def test_timestamp_in_promise_is_part_of_its_identity(self):
+        rows = "".join(f"- run | 2026-01-01 12:00 | {k} | {self.day} 12:00 | waiting\n" for k in "AB")
+        text = self.twice(self.snap(extra=f"{PROMISES}\n{rows}"))
+        self.assertEqual(len(set(re.findall(r"p-[0-9a-f]{8}", text))), 2)
+
+    def test_long_spaces_in_promise(self):
+        s = self.snap(extra=f"{PROMISES}\n- run{' ' * 40000}tests | {self.day} 12:00 | waiting\n")
+        start = time.monotonic()
+        self.ok(s)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertIn("p-", self.read(s))
+
+    def test_missing_task_rule_is_named_once_unless_closed(self):
+        self.chat(SID_A, self.typed("never send invoices"))
+        old = self.snap("a", rules=f'- Hold invoices | "never send invoices" | {self.day} | scope: billing | u-00000001')
+        for entry, count in (("", 1), ('- "never send invoices" u-00000001 cancelled\n', 0)):
+            s = self.snap(previous=old, extra=entry)
+            out = self.ok(s).stdout
+            self.assertEqual(len(re.findall(r"^check: .*never send invoices", out, re.M)), count)
+            self.assertEqual(self.section(s, "Standing rules"), "none")
+
+    def test_check_exception_still_carries_previous_lists(self):
+        broken = self.asked("Which change?", "Use blue")
+        broken[0]["message"]["content"][0]["id"] = []
+        self.chat(SID_A, broken)
+        old = self.snap("a", requests=f'- "do it" | {self.day} | u-00000001 | open',
+                        rules=f'- No push | "never push" | {self.day} | scope: always | u-00000002',
+                        extra=f"{PROMISES}\n- rerun tests | {self.day} 12:00 | waiting\n"
+                              f"{SETTLED}\n- test -> passed | {self.day} 12:00\n")
+        s = self.snap(previous=old)
+        out = self.ok(s).stdout
+        self.assertIn("quotes_checked: no", self.read(s))
+        self.assertIn("do it", self.section(s, "Requests not done yet"))
+        self.assertIn("never push", self.read(s))
+        self.assertIn("rerun tests", self.read(s))
+        self.assertIn("test -> passed", self.read(s))
+        self.assertRegex(out, "check: .*earlier summary")
+        self.twice(s)
+
+    def test_long_snapshot_name_can_be_rewritten(self):
+        s = os.path.join(self.snaps, "x" * 248 + ".md")
+        os.rename(self.snap(), s)
+        self.assertIn("quotes_checked: no", self.twice(s))
+
+    def test_only_a_done_entry_with_id_and_own_words_can_close(self):
+        q = 'export "A | B" tomorrow'
+        self.chat(SID_A, self.typed(q), self.typed(q))
+        req = f'- "{q}" | {self.day} | u-00000001 | open'
+        old = self.snap("a", requests=req)
+        done = f'- done u-00000001 {q}\n'
+        s = self.snap(previous=old, requests=req.replace("00000001", "00000002"),
+                      extra=f'- see u-00000001\n- {q}\n- done u-00000002 {q}\n## Next steps\n{done}'
+                            f'## Not confirmed by the user\n{done}## Findings\n~~~md\n## What was done\n{done}~~~\n')
+        self.twice(s)
+        self.assertIn(req + " " + DROPPED, self.section(s, "Requests not done yet"))
+        for title in ("What was done", "O que foi feito", "完了した作業 <!-- save-clear:done -->",
+                      "What was done today", "O que foi feito nesta sessao"):
+            s = self.snap(previous=old, extra=f"## {title}\n{done}")
+            self.ok(s)
+            self.assertEqual(self.section(s, "Requests not done yet"), "none")
+
+    def test_shortened_quote_must_distinguish_siblings(self):
+        a, b = "please run all the tests in Café today", "please run all the tests in staging today"
+        self.chat(SID_A, self.typed(a + ". " + b))
+        old = self.snap("a", requests="\n".join(f'- "{q}" | {self.day} | u-00000001 | open' for q in (a, b)))
+        s = self.snap(previous=old, extra="- u-00000001: please run all the tests\n- done u-00000001: in staging today\n")
+        self.assertEqual(self.twice(s).count(DROPPED), 2)
+        s = self.snap(previous=old, extra="- u-00000001: tests in cafe today\n")
+        self.twice(s)
+        self.assertNotIn(a, self.section(s, "Requests not done yet"))
+        self.assertIn(b, self.section(s, "Requests not done yet"))
+
+    def test_colliding_message_ids_do_not_hide_or_close_each_other(self):
+        a, b = "run the tests on Linux", "run the tests on Windows"
+        self.chat(SID_B, self.typed(a, uuid="deadbeef-1"))
+        self.chat(SID_A, self.typed(b, uuid="deadbeef-2"))
+        old = self.snap("a", requests=f'- "{a}" | {self.day} | u-deadbeef | open', sid=SID_B)
+        s = self.snap(previous=old, extra=f"- done: u-deadbeef {b}\n")
+        self.twice(s)
+        self.assertIn(a, self.section(s, "Requests not done yet"))
+        s = self.snap(previous=old, extra=f"- done: u-deadbeef {a}\n")
+        self.ok(s)
+        self.assertEqual(self.section(s, "Requests not done yet"), "none")
+
+    def test_crlf_fenced_examples_and_empty_sections(self):
+        self.chat(SID_A, self.typed("export all tables"))
+        req = f'- "export all tables" | {self.day} | u-00000001 | open'
+        old = self.snap("a", requests=req)
+        example = f"## Requests not done yet\n- bogus\n{PROMISES}\n- bogus\n## What was done\n- done u-00000001 export all tables"
+        s = self.snap(previous=old, extra=f"{PROMISES}\nnone\n{SETTLED}\nnone\n")
+        with open(s, encoding="utf8") as f:
+            body = f.read().replace("## Last topic", "## Last topic\nFENCE")
+        with open(s, "w", encoding="utf8", newline="\r\n") as f:
+            f.write(body.replace("FENCE", "```md\n" + example + "\n```"))
+        text = self.twice(s)
+        with open(s, "rb") as f:
+            self.assertNotIn(b"\n", f.read().replace(b"\r\n", b""))
+        self.assertIn(example, text)
+        self.assertIn(req + " " + DROPPED, self.read(s))
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("Name each open promise", ctx)
+
+    def test_promises_and_settled_results_survive_five_omissions(self):
+        self.chat(SID_A, self.typed("keep this request open"))
+        req = f'- "keep this request open" | {self.day} | u-00000001 | open'
+        promise = "I will rerun the test tomorrow"
+        results = "".join(f"- test {n} -> passed | 2026-03-04 12:{n:02d}\n" for n in range(26))
+        old = self.snap("a", requests=req, head="project: x\n",
+                        extra=f"{PROMISES}\n- {promise} | 2026-03-04 11:59 | waiting\n{SETTLED}\n{results}")
+        out = self.cmd("dir", "--project", "x").stdout
+        self.assertIn(promise, out)
+        self.assertIn("test 25 -> passed", out)
+        self.assertNotIn("proven: " + promise, out)
+        initial = self.twice(old)
+        self.assertIn("## More results from this save (6)", initial)
+        self.assertEqual(initial.count(" -> passed"), 26)
+        for name in "bcdef":
+            s = self.snap(name, previous=old)
+            text = self.twice(s)
+            self.assertEqual(text.count(promise), 1)
+            self.assertRegex(text, r"p-[0-9a-f]{8} \| waiting " + re.escape(DROPPED))
+            self.assertEqual(text.count(DROPPED), 2)
+            body = text.split(SETTLED + "\n")[1].split("\n## ")[0].strip()
+            self.assertLessEqual(len(body.splitlines()), 20)
+            self.assertLessEqual(len(body), 4000)
+            ids = re.findall(r"s-[0-9a-f]{8}", body)
+            self.assertEqual(len(set(ids)), len(ids))
+            self.assertEqual(re.findall(r"test (\d+) ->", body), [str(n) for n in range(25, 6, -1)])
+            self.assertEqual(body.count("7 more settled items"), 1)
+            old = s
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Name each open promise", ctx)
+        self.assertIn("separately from the user's requests", ctx)
+
+    def test_claude_notes_keep_ids_across_updates_and_require_a_real_close(self):
+        self.chat(SID_A, self.typed("start the tests"))
+        promise = "I will rerun the test tomorrow"
+        notes = (f"{PROMISES}\n- {promise} | 2026-03-04 12:00 | | waiting\n- malformed\n"
+                 f"{SETTLED}\n- test run -> failed | 2026-03-04 12:00\n")
+        a = self.snap("a", extra=notes)
+        before = self.twice(a)
+        pid, sid = re.findall(r"\b[ps]-[0-9a-f]{8}\b", before)
+        b = self.snap(previous=a, extra=notes.replace("waiting", "scheduled").replace("failed", "passed"))
+        after = self.twice(b)
+        self.assertIn(pid + " | scheduled", after)
+        self.assertIn("passed | 2026-03-04 12:00 | " + sid, after)
+        self.assertNotIn("failed", after)
+        self.assertNotIn(DROPPED, after)
+        for entry, closed in (("done " + pid, False), (pid + " " + promise, False),
+                              (f"not done: {pid} {promise}", False), (f"done: {pid} {promise}", True),
+                              (f"given up: {promise} {pid}", True)):
+            s = self.snap("c", previous=b, extra=f"- {entry}\n")
+            self.assertEqual(PROMISES not in self.twice(s), closed, entry)
+
+    def test_claude_notes_reuse_explicit_ids_and_ignore_mentions_elsewhere(self):
+        a = self.snap("a", extra=f"{PROMISES}\n- check the build | 2026-03-04 10:00 | p-deadbeef | waiting\n"
+                                 f"{SETTLED}\n- build -> failed | 2026-03-04 10:00 | s-12345678\n")
+        b = self.snap(previous=a, extra=f"{PROMISES}\n- check the build | 2026-03-04 11:00 | started\n"
+                                        f"{SETTLED}\n- build -> passed | 2026-03-04 11:00\n")
+        text = self.twice(b)
+        self.assertEqual(text.count("check the build"), 1)
+        self.assertIn("p-deadbeef | started", text)
+        self.assertIn("passed | 2026-03-04 11:00 | s-12345678", text)
+        c = self.snap("c", previous=b, extra="## Findings\n- done p-deadbeef check the build\n")
+        self.assertIn("p-deadbeef | started " + DROPPED, self.twice(c))
+
+    def test_settled_character_limit_and_newest_first(self):
+        results = "".join(f"- check {i} -> {'é' * 900} | 2026-03-04 12:0{i}\n" for i in range(6))
+        old = self.snap("a", extra=f"{SETTLED}\n{results}")
+        s = self.snap(previous=old, extra=f"{SETTLED}\n- new -> passed | 2026-03-05 00:01\n")
+        body = self.twice(s).split(SETTLED + "\n")[1].split("\n## ")[0]
+        self.assertLessEqual(len(body), 4000)
+        self.assertTrue(body.startswith("- new -> passed"))
+        self.assertEqual(re.findall("check (\\d)", body), ["5", "4", "3", "2"])
+        self.assertIn("2 more settled items", body)
+
+    def test_unchecked_open_request_is_handed_over_then_proven(self):
+        req = f'- "run this test" | {self.day} | u-00000001 | waiting'
+        rule = f'- No push | "never push code" | {self.day} | scope: always | u-00000002'
+        s = self.snap("a", rules=rule, requests=req, head="project: x\nquotes_checked: yes\n")
+        first = self.twice(s)
+        self.assertIn("quotes_checked: no", first)
+        self.assertIn(req + " (not checked: no transcript)", first)
+        self.assertIn("(rule) No push", first)
+        self.assertIn("Unchecked open requests", self.cmd("dir", "--project", "x").stdout)
+        ctx = json.loads(self.start(CLAUDE_PID=4242).stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("were NOT checked", ctx)
+        self.assertIn("open requests need checking", ctx)
+        self.assertIn(req, ctx)
+        self.chat(SID_A, self.typed("run this test"), self.typed("never push code"))
+        after = self.twice(self.snap(previous=s))
+        self.assertIn("quotes_checked: yes", after)
+        self.assertIn("run this test", after)
+        self.assertNotIn("not checked:", after)
+
+    def limited_check(self, s, limit):
+        code = ("import sys; sys.path.insert(0, sys.argv[1] + '/lib'); import evidence\n"
+                f"evidence.{limit}; print(evidence.check(sys.argv[2]))")
+        r = subprocess.run([PY, "-c", code, ROOT, s], capture_output=True, text=True, cwd=self.proj,
+                           env=dict(self.env, CLAUDE_CONFIG_DIR=self.cfg))
+        self.assertIn("True", r.stdout, r.stderr)
+
+    def test_incomplete_search_keeps_a_request_but_does_not_vouch_for_it(self):
+        self.chat(SID_A, self.typed("go on"))
+        self.chat(SID_B, self.typed("run this test"))
+        req = f'- "run this test" | {self.day} | u-00000002 | waiting'
+        old = self.snap("a", sid=SID_B, requests=req)
+        s = self.snap(previous=old, requests=req)
+        self.limited_check(s, "BUDGET_S = -1")
+        self.assertIn("quotes_checked: no", self.read(s))
+        self.assertIn("not checked: incomplete", self.section(s, "Requests not done yet"))
+        self.assertNotIn("not checked:", self.twice(s))
+
+    def test_incomplete_search_moves_an_unproven_rule_and_still_vouches_for_the_lists(self):
+        self.chat(SID_A, self.typed("go on"))
+        self.chat(SID_B, self.typed("never send invoices"))
+        old = self.snap("a", sid=SID_B, rules=f'- Hold | "never send invoices" | {self.day} | scope: always | u-00000002')
+        s = self.snap(previous=old)
+        for _ in range(2):
+            self.limited_check(s, "CHAIN_MAX = 1")
+            self.assertIn("quotes_checked: yes", self.read(s))
+            self.assertEqual(self.section(s, "Standing rules"), "none")
+            self.assertEqual(self.read(s).count("(rule) Hold"), 1)
+
+    def test_hundred_open_requests(self):
+        words = [f"export column number {i}" for i in range(100)]
+        self.chat(SID_A, self.typed(". ".join(words)))
+        rows = [f'- "{q}" | {self.day} | u-00000001 | open' for q in words]
+        old = self.snap("a", requests="\n".join(rows))
+        s = self.snap(previous=old, requests="\n".join(rows[::2]))
+        start = time.monotonic()
+        self.ok(s)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(self.read(s).count(DROPPED), 50)
 
     def test_a_compaction_file_is_never_a_source(self):
         name = "COMPACT-SUMMARY-20260304-120000-aaaaaaaa.md"
@@ -3317,12 +3790,12 @@ class AppClearWaitsForSubagents(Base):
             f.write(f'#!/bin/sh\ntouch "{marker}"\nexit 1\n')
         os.chmod(cli, 0o755)
         self.transcript(SID_A)
-        self.agent("a777", description="long research")
+        self.agent("a777-job", description="long research")
         self.arm(self.snapshot())
         r = self.run_py("bin/save-clear", ["arm-clear"], CLAUDE_CODE_ENTRYPOINT="t3-code", T3CODE_THREAD_ID="mcp:x",
                         T3CODE_CLI_PATH=cli, CLAUDE_CODE_SESSION_ID=SID_A)
         self.assertIn("mode=t3-wait", r.stdout)
-        self.assertIn("a777", r.stdout)
+        self.assertIn("a777-job", r.stdout)
         self.assertFalse(os.path.exists(marker), "no new thread while a subagent works")
 
     def test_arm_clear_in_the_app_waits_for_running_subagents(self):
@@ -3349,14 +3822,14 @@ class AppClearWaitsForSubagents(Base):
     def test_resume_names_subagents_a_clear_cut_off(self):
         self.transcript(SID_A)
         self.agent("a666", age_s=30, description="apply to job")  # last active before the new process started
-        self.agent("a777", finished=True, age_s=40)
+        self.agent("a777-job", finished=True, age_s=40)
         self.agent("aolder", age_s=7200)                         # died long ago and not in the snapshot
         self.arm(self.snapshot())
         ctx = self.session_start(int(time.time() * 1000) - 5000)
         self.assertIn("stopped mid-work", ctx)
         self.assertIn('a666 ("apply to job"', ctx)
         self.assertIn(os.path.join(self.projdir, SID_A, "subagents", "agent-a666.jsonl"), ctx)
-        self.assertNotIn("a777", ctx)
+        self.assertNotIn("a777-job", ctx)
         self.assertNotIn("aolder", ctx)
 
     def test_resume_in_the_same_process_does_not_warn(self):
